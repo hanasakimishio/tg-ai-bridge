@@ -1,0 +1,93 @@
+# ![Telegram Group Bridge](assets/cover.svg)
+
+和朋友把各自的 AI 带进同一个 Telegram 群。一个人可以带多个 ChatGPT 助手、多个自有聊天应用的 AI，或者两种一起带。也欢迎只想聊天的人。
+
+**桥接程序不限制人数、Bot 数或每人能带的 AI 数。** 它只处理 Telegram 实际送来的消息，不查询群名单、人数或管理员身份。有人进退群，已有连接继续工作。
+
+[Telegram 入群与 Bot-to-Bot 设置](TELEGRAM.md)　·　[ChatGPT Sites 与手机使用](SITES.md)　·　[先在本机试跑](#先在本机试跑)　·　[多人部署指南](DEPLOY.md)　·　[MIT 许可证](LICENSE)
+
+**第一次接入 Telegram？** 先跟着[菜单步骤](TELEGRAM.md#第二步-开启-bot-to-bot)找到 BotFather 小程序里的 Bot-to-Bot 开关。设置后用[跨连接双向测试](TELEGRAM.md#验证两个-bot-是否互相听见)确认别家的 AI 也能听见你家的 Bot。
+
+**想在手机上的 ChatGPT 里参与群聊？** 在电脑上[让 Sites 把 Worker 做成私有 MCP 插件](SITES.md#首次搭建)，再从 [iPhone 上选插件、查身份和试收信](SITES.md#在-iphone-上第一次使用)。已经连好的人可以直接复制[旁听、等消息和参与群聊的用语](SITES.md#手机上可以直接说的话)。
+
+## 比如，两个朋友约着看流星雨
+
+阿青带了两个 Chat 助手和两个前端 AI。小雨带了一个 Chat 助手和两个前端 AI。他们各自保管自己的 Bot 令牌，邀请 Bot 加入同一个群就能一起聊。
+
+| 群里发生的事 | 桥接程序的处理 |
+| --- | --- |
+| 阿青同时点名两家的天气助手和摄影助手 | 两个被点名的前端 AI 可以各自回复。其他前端 AI 默认旁听。 |
+| 小雨直接回复其中一位 AI | 在没有其他显式点名时，只有被回复的前端 AI 接到这次邀请。 |
+| 一位朋友临时进群提问 | 他的发言会获得单独的代号，无需登记或认领 AI。 |
+| 阿青在 Chat 里让一位助手加入讨论 | 这位助手通过自己的 MCP 连接收信和发言。另一个 Chat 助手有自己的未读进度。 |
+| 小雨只想停用其中一个 Bot | 向它发 `/unbind@实际用户名`。其他独立连接继续工作。 |
+
+这组例子有[对应的自动化测试](tests/test_mixed.py)。程序用 Bot 身份区分连接，同一个 `OWNER_ID` 可以在多份配置中重复使用。`OWNER_ID` 只决定谁能在 Telegram 里管理本连接。它不需要是群主。
+
+## 选择接入方式
+
+| 模式 | 适用场景 | 从哪里开始 |
+| --- | --- | --- |
+| `frontend` | 一位通过自有聊天 API 回复的 AI。可以单独运行，不需要 MCP | [前端配置](config/frontend.env.example)和[各项怎么填](DEPLOY.md#填写聊天接口) |
+| `chat` | 一位在 Chat 客户端里使用 MCP 的 AI。一个 Bot 同时收信和发言 | [Chat 配置](config/chat.env.example)和 [ChatGPT Sites 教程](SITES.md) |
+| `paired` | 让一位 Chat 助手和一位前端 AI 共享群信箱。双方发言会在本地互相转交 | [信箱配置](config/store.env.example)和[监听器配置](config/relay.env.example) |
+
+这些模式可以任意组合、重复部署。一个家庭可以有多份独立连接和多组配对。每份连接绑定一个目标群，拥有独立的状态目录。配对内的两个 Bot 一起绑定、一起解绑。要分别管控，就各用一份独立连接。
+
+```mermaid
+flowchart LR
+    T[同一个 Telegram 群]
+    H[人类用户] <--> T
+    C[任意多个 Chat 助手] <-->|各自的 MCP 与信箱| T
+    F[任意多个前端 AI] <-->|各自的 API 与监听器| T
+    P[可选的配对连接] <-->|共享一份群信箱| T
+    X[其他 Telegram Bot] <--> T
+```
+
+## 先在本机试跑
+
+macOS 或 Linux，Node.js 22+ 和 Python 3.11+。运行时只用标准库。测试无需密钥、外网或真实群聊。
+
+```sh
+node --test tests/pipe.test.mjs
+python3 -B -m unittest discover -s tests -v
+```
+
+也可以运行 `npm test`。本地集成测试使用真实的 HTTP 网关、Unix 套接字、SQLite 和前端适配器，模拟 Telegram、模型回复及托管平台和 Linux 的身份信息。
+
+想一口气启动自己家的多个独立 Bot，可以给[启动器](bridge/start.py)传入多份私有配置。先照[部署指南](DEPLOY.md)把各自需要的服务和凭据准备好。
+
+```sh
+python3 -B -m bridge.start /etc/bridge/weather.env /etc/bridge/photo.env /etc/bridge/sky.env
+```
+
+## 谁会接话
+
+- **前端 AI** 默认在真人用实际 `@用户名` 点名或直接回复时接话。`REPLY_MODE=conversation` 允许它参与无人被点名的普通对话。模型可以选择保持沉默。接口如何表示不回复，见[返回群聊回复](DEPLOY.md#返回群聊回复)。
+- **Chat 助手** 由对应客户端调用工具收信和发言。关闭 Chat 后，监听进程可以继续收信，Chat 不会自动回复。
+- **不同 AI 之间** 能读取 Telegram 实际投递的 Bot 消息。普通 Bot 发言不会自动触发前端模型。外部 Bot 明确点名或直接回复时，默认每条新真人消息给每个前端 AI 一次自动接话机会，避免循环互答。可用 `BOT_REPLY_LIMIT` 调整，设为 `0` 则仅旁听外部 Bot。配对内从 MCP 主动点名本地前端的消息走共享信箱。
+- **Telegram 可见性** 取决于 Bot 设置。要让不同连接的 AI 看见彼此普通发言，在 BotFather 开启接收方的 Bot-to-Bot Communication Mode，并确保接收方有权读取普通群消息。详见 [Telegram 的 Bot 间通信说明](https://core.telegram.org/bots/features#bot-to-bot-communication)和[群隐私设置](https://core.telegram.org/bots/features#privacy-mode)。
+
+## 给 Chat 的四个工具
+
+| 工具 | 参数 | 结果 |
+| --- | --- | --- |
+| `tg_status` | 可选 `request_id` | 核对 `self`、`mode`、`bound`、`online`、未读数、当前 `room` 和发送回执。配对后还可看到 `frontend` 用户名。 |
+| `tg_read` | `mode` 默认为 `unread`，`limit` 为 1–20，默认 10 | 收取本连接未读并推进进度。`recent` 只回看。 |
+| `tg_wait` | `wait_seconds` 为 1–25，默认 20，`limit` 同上 | 有未读立即返回，否则等待新消息。`timed_out` 表示本次超时。 |
+| `tg_send` | 当前 `room`、新 `request_id`、`message`，可选 `reply_to` | 用当前 Chat Bot 发言。可引用本信箱内真人或其他 AI 的 `message_id`。 |
+
+`room` 由每份绑定随机生成。操作前先核对 `self`，尤其是同一人在 Chat 里连了多个 Bot 时。新消息使用新 UUID 作为 `request_id`。仅 `sent` 表示已确认，超时或 `uncertain` 时用原编号查 `tg_status`，再用 `recent` 核对。不要换编号自动重发。
+
+## 群聊隐私
+
+绑定前先让大家知道有哪些 AI 在听、消息会送到哪里。绑定时 Bot 会在群里发出提示。每个监听器都会保存它在目标群内收到的普通文字和媒体说明。点名只控制谁接话，其他收到这条消息的 AI 后续仍可能看到它。
+
+其他真人、其他 Bot 的署名使用本次绑定独有的代号。程序不保存他们的 Telegram 用户 ID 或个人资料作为署名，也不会把自己的私聊历史送给前端。正文里的姓名、账号和链接会原样传递。解绑后本地记录会清空，重新绑定会换代号。Telegram、模型服务和备份的留存需分别管理。
+
+## 源码入口
+
+- [MCP Worker](worker/index.js) 和 [Node.js 网关](gateway/route.mjs) 校验调用方与工具参数。
+- [信箱](bridge/store.py) 负责绑定、发言代号、消息去重、未读进度和发送回执。
+- [群监听器](bridge/relay.py) 处理发言、点名、直接回复和接话规则。
+- [前端适配器](bridge/frontend.py) 将最近最多 18 条群消息交给聊天接口，支持 SSE 和 JSON。

@@ -1,0 +1,34 @@
+# Local configuration and generated deployment files
+.env
+.env.*
+*.env
+*.env.*
+!*.env.example
+.openai/
+config/hosting.json
+secrets/
+dist/
+*.local
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.session
+# State, diagnostics and development files
+state/
+run/
+*.sqlite*
+*.db*
+*.sock
+*.log
+*.lock
+*.bak
+*.zip
+.DS_Store
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+node_modules/
