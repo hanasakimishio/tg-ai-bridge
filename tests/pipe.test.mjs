@@ -132,28 +132,7 @@ test(
   "worker → HTTP gateway → Unix socket → SQLite ↔ frontend HTTP, both bot directions",
   { timeout: 20000 },
   async (t) => {
-    const proc = spawn("python3", ["-B", "-m", "tests.fixture"], {
-      stdio: ["pipe", "pipe", "inherit"],
-    });
-    const exited = once(proc, "exit");
-    proc.stdin.on("error", (err) => {
-      if (err.code !== "EPIPE") throw err;
-    });
-    t.after(async () => {
-      if (proc.exitCode === null && !proc.killed) proc.stdin.end("end\n");
-      const [code] = await exited;
-      assert.equal(code, 0);
-    });
-    const lines = createInterface({ input: proc.stdout })[
-      Symbol.asyncIterator
-    ]();
-    async function request(command) {
-      if (command) proc.stdin.write(command + "\n");
-      const line = await lines.next();
-      assert.ok(!line.done, "Python bridge did not respond");
-      return JSON.parse(line.value);
-    }
-    process.env.BRIDGE_SOCKET = (await request()).socket;
+    const request = await fixture(t);
     process.env.ACTION_TOKEN_SHA256 = hash(env.ACTION_TOKEN);
     const gateway = createGateway();
     gateway.listen(0, "127.0.0.1");
@@ -228,5 +207,121 @@ test(
     await request("off");
     assert.equal((await run("tg_status")).bound, false);
     assert.equal((await call("tg_send", send)).content[0].text, "stale_room");
+  },
+);
+
+async function fixture(t, ...args) {
+  const proc = spawn("python3", ["-B", "-m", "tests.fixture", ...args], {
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  const exited = once(proc, "exit");
+  proc.stdin.on("error", (err) => {
+    if (err.code !== "EPIPE") throw err;
+  });
+  t.after(async () => {
+    if (proc.exitCode === null && !proc.killed) proc.stdin.end("end\n");
+    const [code] = await exited;
+    assert.equal(code, 0);
+  });
+  const lines = createInterface({ input: proc.stdout })[Symbol.asyncIterator]();
+  async function request(command) {
+    if (command) proc.stdin.write(command + "\n");
+    const line = await lines.next();
+    assert.ok(!line.done, "Python bridge did not respond");
+    return JSON.parse(line.value);
+  }
+  process.env.BRIDGE_SOCKET = (await request()).socket;
+  return request;
+}
+
+test(
+  "DM over MCP routes by deployment and independent key, never by message or tool input",
+  { timeout: 15000 },
+  async (t) => {
+    const request = await fixture(t, "direct");
+    const dm = { ...env, ACTION_TOKEN: key(), MCP_SCOPE: "dm" };
+    process.env.DM_ACTION_TOKEN_SHA256 = hash(dm.ACTION_TOKEN);
+    process.env.ACTION_TOKEN_SHA256 = hash(env.ACTION_TOKEN);
+    t.after(() => {
+      delete process.env.DM_ACTION_TOKEN_SHA256;
+    });
+    const gateway = createGateway();
+    gateway.listen(0, "127.0.0.1");
+    await once(gateway, "listening");
+    t.after(() => gateway.close());
+    const local = "http://127.0.0.1:" + gateway.address().port + "/telegram";
+    const native = globalThis.fetch;
+    t.mock.method(globalThis, "fetch", (url, init) => {
+      assert.equal(String(url), env.ACTION_URL);
+      return native(local, init);
+    });
+    const dmList = (await (await invoke("tools/list", {}, identity, dm)).json())
+      .result.tools;
+    assert.equal(dmList.length, 4);
+    assert.ok(dmList.every((x) => x.title.includes("私信")));
+    async function callAs(config, name, args = {}, fails = false) {
+      const result = (
+        await (
+          await invoke(
+            "tools/call",
+            { name, arguments: args },
+            identity,
+            config,
+          )
+        ).json()
+      ).result;
+      if (fails) {
+        assert.equal(result.isError, true);
+        return result.content[0].text;
+      }
+      assert.ok(!result.isError, result.content[0].text);
+      return JSON.parse(result.content[0].text);
+    }
+    const status = await callAs(dm, "tg_status");
+    const group = await callAs(env, "tg_status");
+    assert.equal(status.scope, "dm");
+    assert.equal(group.scope, "group");
+    assert.notEqual(status.room, group.room);
+    assert.equal(status.self, group.self);
+    await callAs(env, "tg_read", { scope: "dm" }, true);
+    await callAs({ ...env, MCP_SCOPE: "dm" }, "tg_read", {}, true);
+    await callAs({ ...dm, MCP_SCOPE: "group" }, "tg_read", {}, true);
+    assert.deepEqual(
+      (await callAs(dm, "tg_wait", { wait_seconds: 1 })).messages.map(
+        (r) => r.text,
+      ),
+      ["dm example"],
+    );
+    assert.equal((await callAs(env, "tg_status")).unread, 1);
+    assert.deepEqual(
+      (await callAs(env, "tg_read")).messages.map((r) => r.text),
+      ["group example"],
+    );
+    const send = {
+      room: status.room,
+      request_id: randomUUID(),
+      message: "private",
+      reply_to: 2,
+    };
+    assert.equal(await callAs(env, "tg_send", send, true), "stale_room");
+    assert.equal((await callAs(dm, "tg_send", send)).status, "sent");
+    assert.equal((await callAs(dm, "tg_send", send)).repeated, true);
+    assert.equal(
+      (await callAs(env, "tg_status", { request_id: send.request_id })).receipt,
+      null,
+    );
+    assert.equal(
+      (
+        await callAs(env, "tg_send", {
+          ...send,
+          room: group.room,
+          message: "public",
+        })
+      ).status,
+      "sent",
+    );
+    assert.deepEqual(await request("destinations"), ["dm", "group"]);
+    process.env.DM_ACTION_TOKEN_SHA256 = process.env.ACTION_TOKEN_SHA256;
+    await callAs(env, "tg_status", {}, true);
   },
 );

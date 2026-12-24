@@ -1,4 +1,8 @@
-# 在 ChatGPT 里用 Sites 接入 Telegram 群
+# 在 ChatGPT 里用 Sites 接入 Telegram 私信或群聊
+
+**只接私信时**　先按[私信指南](DIRECT.md)配置独立 `chat` 实例和网关。建 Site 时使用同一份 Worker，设置 `MCP_SCOPE=dm`，把私信凭据原文放在这个 Site 的 `ACTION_TOKEN`。发送 `/bind` 的地方是本人和 Bot 的私聊。测试时把下文的群消息换成私信，确认 `scope=dm`、`self`、`online` 和 `bound`。不用开群权限。
+
+**两边都要时**　同一个 Bot 共用一个监听进程，分别创建两个仅自己可用的 Site，使用不同凭据和清晰的插件名。一个填 `MCP_SCOPE=dm`，一个填 `MCP_SCOPE=group`。私聊和群聊请使用不同对话，避免把已读内容带到另一边。以下以群聊为例。
 
 [项目首页](README.md) · [Telegram 设置](TELEGRAM.md) · [服务器部署](DEPLOY.md)
 
@@ -110,6 +114,7 @@
 - **`OWNER_EMAIL`**　填发布者登录 ChatGPT 的账号邮箱，须与 Sites 验证的邮箱一致。建议作为密钥保存。Telegram 的数字 `OWNER_ID` 另由服务器使用。
 - **`ACTION_URL`**　填自己的完整 HTTPS 网关地址，例如 `https://relay.example.invalid/telegram`。替换示例域名。地址不能包含账号、查询参数或片段，不能依赖跳转。建议作为密钥保存。
 - **`ACTION_TOKEN`**　作为密钥保存。填部署指南第 4 节生成的第一行，64 个小写十六进制字符。第二行摘要只填在服务器网关的 `ACTION_TOKEN_SHA256`。
+- **`MCP_SCOPE`**　私信填 `dm`，群聊填 `group`（默认）。
 - **`MCP_NAME`**　可选，例如 `sky`。允许 1 到 64 位英文字母、数字、下划线和连字符。给插件和 Site 也取易区分的名字。
 
 `MCP_TOKEN_SHA256` 留空，那是自托管 Bearer 模式用的。这条 Sites 路径用平台登录身份，复用发布时生成的插件。无需手工注册另一个自定义 MCP 或在手机里配开发者模式。

@@ -14,8 +14,8 @@ from unittest.mock import patch
 
 from bridge.frontend import Frontend
 from bridge.relay import Relay
-from bridge.store import Config, Mailbox, server
-from tests.fakes import BIND, CHAT, FRONTEND, OFF, OWNER, FakeTelegram, message
+from bridge.store import Config, Mailbox, Mailboxes, server
+from tests.fakes import BIND, CHAT, FRONTEND, GROUP, OFF, OWNER, FakeTelegram, message
 
 
 class FakeFrontend(BaseHTTPRequestHandler):
@@ -73,6 +73,32 @@ def run():
     with ExitStack() as stack:
         tmp = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         web, peer = tmp / "w.sock", tmp / "p.sock"
+        if "direct" in sys.argv:
+            tg = FakeTelegram((OWNER, GROUP))
+            bot = tg.bot(CHAT)
+            both = {
+                s: Mailbox(Config(tmp, OWNER, CHAT, mode="chat", scope=s), bot)
+                for s in ("group", "dm")
+            }
+            for scope, mailbox in both.items():
+                relay = Relay(OWNER, bot, None, local=mailbox.peer, scope=scope)
+                dst = (
+                    {"type": "private", "id": OWNER}
+                    if scope == "dm"
+                    else {"type": "group", "id": GROUP}
+                )
+                relay.input(message("/bind@" + bot.username, chat=dst))
+                relay.input(message(scope + " example", mid=2, chat=dst))
+                relay.call(op="pull")
+            uid = os.getuid()
+            stack.enter_context(patch("bridge.store.peer_uid", return_value=uid + 1))
+            listen(stack, server(Mailboxes(both), web, uid + 1))
+            emit({"socket": str(web)})
+            for line in sys.stdin:
+                if line.strip() == "end":
+                    return
+                emit([("dm" if m.chat_id == OWNER else "group") for m in tg.sent[2:]])
+            return
         tg = FakeTelegram()
         store = Mailbox(Config(tmp, OWNER, FRONTEND), tg.bot(CHAT))
         # Only kernel credentials are substituted. Both sockets and RPC handlers are real.

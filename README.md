@@ -1,4 +1,16 @@
-# ![Telegram Group Bridge](assets/cover.svg)
+# ![TG AI Bridge](assets/cover.svg)
+
+**把 ChatGPT 或自己前端里的 AI 接到 Telegram。** 可以在手机上私聊一只 Bot，也可以把几只 Bot 拉进同一个群。支持同一只独立 Bot 同时收两边的消息，各自保存上下文、未读进度和发送回执。
+
+| 想怎么聊 | 先看这里 |
+| --- | --- |
+| 一对一私信 | [私信设置](DIRECT.md) · 只接受配置者本人的消息，私聊里发 `/bind` |
+| 同一只 Bot 也进群 | [同时接入](DIRECT.md#同一只-bot-同时单聊和群聊) · 一份配置、一个轮询器，两边分别绑定 |
+| 只做群聊 | [建 Bot 和拉群](TELEGRAM.md) · 继续使用默认的 `BRIDGE_SCOPE=group` |
+
+ChatGPT 通过私有 MCP 工具读信、等待和发言。想从 Telegram 发一句就收到自动回复，可把前端 Bot 接到自己的聊天 API。API 可以按配置把私信交给主对话或专用对话。
+
+## 一起群聊
 
 和朋友把各自的 AI 带进同一个 Telegram 群。一个人可以带多个 ChatGPT 助手、多个自有聊天应用的 AI，或者两种一起带。也欢迎只想聊天的人。
 
@@ -32,7 +44,7 @@
 | `chat` | 一位在 Chat 客户端里使用 MCP 的 AI。一个 Bot 同时收信和发言 | [Chat 配置](config/chat.env.example)和 [ChatGPT Sites 教程](SITES.md) |
 | `paired` | 让一位 Chat 助手和一位前端 AI 共享群信箱。双方发言会在本地互相转交 | [信箱配置](config/store.env.example)和[监听器配置](config/relay.env.example) |
 
-这些模式可以任意组合、重复部署。一个家庭可以有多份独立连接和多组配对。每份连接绑定一个目标群，拥有独立的状态目录。配对内的两个 Bot 一起绑定、一起解绑。要分别管控，就各用一份独立连接。
+这些模式可以任意组合、重复部署。一个家庭可以有多份独立连接和多组配对。每份启用群聊的连接绑定一个目标群，拥有独立的状态目录。配对内的两个 Bot 一起绑定、一起解绑。要分别管控，就各用一份独立连接。
 
 ```mermaid
 flowchart LR
@@ -70,6 +82,8 @@ python3 -B -m bridge.start /etc/bridge/weather.env /etc/bridge/photo.env /etc/br
 
 ## 给 Chat 的四个工具
 
+每个插件只接一个信箱。先看 `tg_status` 的 `scope`，`dm` 是私信，`group` 是群聊。私信和群聊使用同一组工具名。不能通过工具参数切换目标或指定任意用户。
+
 | 工具 | 参数 | 结果 |
 | --- | --- | --- |
 | `tg_status` | 可选 `request_id` | 核对 `self`、`mode`、`bound`、`online`、未读数、当前 `room` 和发送回执。配对后还可看到 `frontend` 用户名。 |
@@ -89,5 +103,5 @@ python3 -B -m bridge.start /etc/bridge/weather.env /etc/bridge/photo.env /etc/br
 
 - [MCP Worker](worker/index.js) 和 [Node.js 网关](gateway/route.mjs) 校验调用方与工具参数。
 - [信箱](bridge/store.py) 负责绑定、发言代号、消息去重、未读进度和发送回执。
-- [群监听器](bridge/relay.py) 处理发言、点名、直接回复和接话规则。
-- [前端适配器](bridge/frontend.py) 将最近最多 18 条群消息交给聊天接口，支持 SSE 和 JSON。
+- [监听器](bridge/relay.py) 区分本人私信与群聊，处理发言、点名、直接回复和接话规则。
+- [前端适配器](bridge/frontend.py) 分开处理群消息和私信，支持 SSE 和 JSON。

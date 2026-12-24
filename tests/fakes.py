@@ -17,7 +17,8 @@ def message(text, mid=1, who=OWNER, group=GROUP, bot=None, **extra):
 
 
 class FakeTelegram:
-    def __init__(self):
+    def __init__(self, chats=(GROUP,)):
+        self.chats = chats
         self.sent = []
         self.calls = []
         self.names = {CHAT: "demo_chat_bot", FRONTEND: "demo_front_bot"}
@@ -25,7 +26,7 @@ class FakeTelegram:
 
     def bot(self, uid):
         def api(op, data, timeout=15):
-            if data["chat_id"] != GROUP:
+            if data["chat_id"] not in self.chats:
                 raise AssertionError("Unexpected group")
             self.calls.append(op)
             if op == "sendChatAction":

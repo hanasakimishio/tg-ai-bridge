@@ -42,18 +42,95 @@ def typing(bot, chat):
 
 
 class Relay:
-    def __init__(self, owner, bot, turn, excluded=0, *, local=None, policy="mention"):
+    def __init__(
+        self,
+        owner,
+        bot,
+        turn,
+        excluded=0,
+        *,
+        local=None,
+        policy="mention",
+        scope="group",
+    ):
         if policy not in ("mention", "conversation"):
             raise ValueError("Unknown REPLY_MODE")
         self.owner, self.bot, self.turn, self.excluded = owner, bot, turn, excluded
         self.local, self.policy = local, policy
+        if scope not in ("group", "dm") or (scope == "dm" and local is None):
+            raise ValueError("DMs require a standalone mailbox")
+        self.scope = scope
         self.last_poll = 0
 
     def call(self, **args):
         args.update(peer=self.bot.id, listener=self.bot.username)
         return self.local(args) if self.local else rpc(**args)
 
+    def direct(self, msg):
+        # Only a native private message from the configured account to this bot.
+        chat = msg.get("chat") or {}
+        sender = msg.get("from") or {}
+        if (
+            chat.get("type") != "private"
+            or type(chat.get("id")) is not int
+            or type(sender.get("id")) is not int
+            or chat["id"] != self.owner
+            or sender["id"] != self.owner
+            or sender.get("is_bot") is not False
+            or any(
+                k in msg
+                for k in (
+                    "sender_chat",
+                    "via_bot",
+                    "forward_origin",
+                    "forward_from",
+                    "forward_from_chat",
+                    "forward_sender_name",
+                    "forward_date",
+                    "business_connection_id",
+                    "is_automatic_forward",
+                )
+            )
+        ):
+            return
+        text = (msg.get("text") or msg.get("caption") or "").strip()
+        if not text:
+            return
+        if text.startswith("/"):
+            if not msg.get("text"):
+                return
+            command = text.casefold().removesuffix("@" + self.bot.username.casefold())
+            if command == "/start":
+                note = "私信默认未连接。发送 /bind 后，私信会存入独立信箱，供对应 AI 处理。用 /unbind 解绑并清空。"
+            elif command in ("/bind", "/unbind"):
+                status = self.call(op=command[1:], owner=self.owner, chat=self.owner)
+                note = {
+                    "bound": "私信已连接。用 /unbind 解绑并清空本地私信记录。",
+                    "closed": "私信已断开，本地私信记录已清空。",
+                    "unbound": "私信尚未连接。发送 /bind 开始。",
+                }.get(status.get("status"))
+            else:
+                return
+            if note:
+                self.bot("sendMessage", {"chat_id": self.owner, "text": note})
+            return
+        room = self.call(op="scope", chat=self.owner).get("room")
+        if room:
+            self.call(
+                op="input",
+                chat=self.owner,
+                room=room,
+                sender=self.owner,
+                bot=False,
+                mid=msg["message_id"],
+                text=text,
+                direct=True,
+                ask=self.turn is not None,
+            )
+
     def input(self, msg):
+        if self.scope == "dm":
+            return self.direct(msg)
         group = msg.get("chat") or {}
         chat = group.get("id")
         if (
@@ -181,11 +258,19 @@ class Relay:
         if "message" in update:
             self.input(update["message"])
 
-    def poll(self):
+    def poll(self, *others):
+        listeners = (self, *others)
+        if len({r.scope for r in listeners}) != len(listeners) or any(
+            r.bot is not self.bot or r.owner != self.owner for r in others
+        ):
+            raise ValueError("One poller per bot")
         if self.bot("getWebhookInfo", {}).get("url"):
             raise RuntimeError("An existing webhook must be handled separately")
         offset = 0
-        threading.Thread(target=self.watch, name="group-turns", daemon=True).start()
+        for relay in listeners:
+            threading.Thread(
+                target=relay.watch, name=relay.scope + "-turns", daemon=True
+            ).start()
         while True:
             try:
                 updates = self.bot(
@@ -197,9 +282,11 @@ class Relay:
                     },
                     timeout=40,
                 )
-                self.mark_poll()
+                for relay in listeners:
+                    relay.mark_poll()
                 for update in updates:
-                    self.update(update)
+                    for relay in listeners:
+                        relay.update(update)
                     offset = update["update_id"] + 1
             except Exception as exc:  # noqa: BLE001 - avoid logging URLs or request data
                 # No credentials, request URL, group details or message bodies in logs.
@@ -210,6 +297,8 @@ class Relay:
 def main():
     os.umask(0o077)
     owner, excluded = owner_and_exclusion()
+    if os.getenv("BRIDGE_SCOPE", "group") != "group":
+        raise ValueError("Paired mode only listens to groups")
     bot = Bot(required("FRONTEND_BOT_TOKEN"))
     Relay(
         owner, bot, Frontend(), excluded, policy=os.getenv("REPLY_MODE", "mention")

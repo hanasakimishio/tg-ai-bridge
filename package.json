@@ -1,6 +1,6 @@
 {
-  "name": "telegram-group-bridge",
-  "version": "2.0.0",
+  "name": "tg-ai-bridge",
+  "version": "2.1.0",
   "private": true,
   "type": "module",
   "license": "MIT",

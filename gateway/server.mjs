@@ -27,11 +27,19 @@ export function createGateway() {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const keys = [
+    process.env.ACTION_TOKEN_SHA256,
+    process.env.DM_ACTION_TOKEN_SHA256,
+  ].filter(Boolean);
   if (
-    !/^[a-f0-9]{64}$/.test(process.env.ACTION_TOKEN_SHA256) ||
+    !keys.length ||
+    new Set(keys).size !== keys.length ||
+    !keys.every((key) => /^[a-f0-9]{64}$/.test(key)) ||
     !process.env.BRIDGE_SOCKET?.startsWith("/")
   ) {
-    throw new Error("Set ACTION_TOKEN_SHA256 and an absolute BRIDGE_SOCKET.");
+    throw new Error(
+      "Set distinct gateway key hashes and an absolute BRIDGE_SOCKET.",
+    );
   }
   createGateway().listen(Number(process.env.PORT || 8787), "127.0.0.1");
 }

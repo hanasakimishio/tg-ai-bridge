@@ -30,6 +30,15 @@ def owner_and_exclusion():
     return owner, excluded
 
 
+def scopes(env):
+    value = env.get("BRIDGE_SCOPE", "group")
+    if value == "both":
+        return ("group", "dm")
+    if value not in ("group", "dm"):
+        raise ValueError("BRIDGE_SCOPE must be group, dm or both")
+    return (value,)
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None

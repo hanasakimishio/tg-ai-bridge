@@ -15,10 +15,10 @@ import struct
 import threading
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
-from .common import Bot, mentions, owner_and_exclusion, required, socket_path
+from .common import Bot, mentions, owner_and_exclusion, required, scopes, socket_path
 
 
 @dataclass(frozen=True)
@@ -29,6 +29,7 @@ class Config:
     excluded: int = 0
     mode: str = "paired"
     bot_reply_limit: int = 1
+    scope: str = "group"
 
 
 class Mailbox:
@@ -41,7 +42,11 @@ class Mailbox:
         if (cfg.mode == "paired") != (cfg.peer != tg.id) or cfg.bot_reply_limit < 0:
             raise ValueError("Check bot settings")
         self.listener_name = ""
-        self.path = cfg.state / "group.sqlite3"
+        if cfg.scope not in ("group", "dm") or (
+            cfg.scope == "dm" and cfg.mode == "paired"
+        ):
+            raise ValueError("Invalid scope")
+        self.path = cfg.state / (cfg.scope + ".sqlite3")
         self.last_peer = 0
         self.peer_busy_until = 0
         self.guard = threading.RLock()
@@ -61,9 +66,16 @@ class Mailbox:
                 or row["mode"] != cfg.mode
                 or row["peer"] != cfg.peer
                 or row["bot"] != tg.id
-                or row["chat"] == cfg.excluded
+                or not self.accepts(row["chat"])
             ):
                 raise ValueError("Use separate state when switching participants")
+
+    def accepts(self, chat):
+        if type(chat) is not int:
+            return False
+        if self.cfg.scope == "dm":
+            return chat == self.cfg.owner
+        return chat < 0 and chat != self.cfg.excluded
 
     @contextlib.contextmanager
     def db(self):
@@ -87,6 +99,7 @@ class Mailbox:
             or sender <= 0
             or type(bot) is not bool
             or sender in (self.tg.id, self.cfg.peer)
+            or (self.cfg.scope == "dm" and (sender != self.cfg.owner or bot))
         ):
             return {"status": "ignored"}
         if sender == self.cfg.owner and not bot:
@@ -122,11 +135,7 @@ class Mailbox:
             b = db.execute("SELECT * FROM binding").fetchone()
             if op == "bind":
                 chat = body["chat"]
-                if (
-                    body["owner"] != self.cfg.owner
-                    or chat >= 0
-                    or chat == self.cfg.excluded
-                ):
+                if body["owner"] != self.cfg.owner or not self.accepts(chat):
                     return {"status": "denied"}
                 if b and b["chat"] != chat:
                     return {"status": "occupied"}
@@ -155,8 +164,12 @@ class Mailbox:
                     return {}
                 # End on the actual trigger. Later messages for a different bot
                 # should not become the target of a pending response.
+                # Owner DMs go to the frontend in order, even when several arrive at once.
+                order = "ASC" if self.cfg.scope == "dm" else "DESC"
                 trigger = db.execute(
-                    "SELECT seq,mid FROM events WHERE ask=1 ORDER BY seq DESC LIMIT 1"
+                    "SELECT seq,mid FROM events WHERE ask=1 ORDER BY seq "
+                    + order
+                    + " LIMIT 1"
                 ).fetchone()
                 if not trigger:
                     return {}
@@ -269,7 +282,7 @@ class Mailbox:
         action = body["action"]
         if self.cfg.mode == "frontend":
             return {"error": "disabled"}
-        if body.get("op") != "group":
+        if body.get("op") != self.cfg.scope:
             return {"error": "invalid_arguments"}
         if action == "tg_send":
             return self.send(body)
@@ -282,6 +295,7 @@ class Mailbox:
                 b = db.execute("SELECT * FROM binding").fetchone()
                 if action == "tg_status":
                     result = {
+                        "scope": self.cfg.scope,
                         "online": self.online(),
                         "mode": self.cfg.mode,
                         "self": "@" + self.tg.username,
@@ -337,6 +351,18 @@ class Mailbox:
                         "timed_out": not rows and action == "tg_wait",
                     }
             time.sleep(0.35)
+
+
+class Mailboxes:
+    """One standalone Chat bot. The gateway selects a mailbox using a scoped key."""
+
+    def __init__(self, stores):
+        self.stores = stores
+        self.cfg = next(iter(stores.values())).cfg
+
+    def web(self, body):
+        store = self.stores.get(body.get("op"))
+        return store.web(body) if store else {"error": "disabled"}
 
 
 def peer_uid(connection):
@@ -425,27 +451,34 @@ def main():
         cfg = Config(
             state, owner, peer, excluded, mode, int(os.getenv("BOT_REPLY_LIMIT", "1"))
         )
-        store = Mailbox(cfg, bot)
+        active = scopes(os.environ)
         if mode == "paired":
+            if active != ("group",):
+                raise ValueError("Use standalone mode for DMs")
+            store = Mailbox(cfg, bot)
             with gateway_socket(store) as listener:
                 listener.serve_forever()
             return
-        # A standalone bot polls its own token and never needs another bot's credentials.
-        relay = Relay(
-            owner,
-            bot,
-            Frontend() if mode == "frontend" else None,
-            excluded,
-            local=store.peer,
-            policy=os.getenv("REPLY_MODE", "mention"),
-        )
+        stores = {s: Mailbox(replace(cfg, scope=s), bot) for s in active}
+        relays = [
+            Relay(
+                owner,
+                bot,
+                Frontend(scope=s) if mode == "frontend" else None,
+                excluded,
+                local=box.peer,
+                policy=os.getenv("REPLY_MODE", "mention"),
+                scope=s,
+            )
+            for s, box in stores.items()
+        ]
         if mode == "frontend":
-            relay.poll()
+            relays[0].poll(*relays[1:])
             return
-        with gateway_socket(store) as listener:
+        with gateway_socket(Mailboxes(stores)) as listener:
             threading.Thread(target=listener.serve_forever, daemon=True).start()
             try:
-                relay.poll()
+                relays[0].poll(*relays[1:])
             finally:
                 listener.shutdown()
 

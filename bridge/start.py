@@ -7,11 +7,13 @@ import sys
 import time
 from pathlib import Path
 
-from .frontend import private_options
+from .common import scopes
+from .frontend import dm_options, private_options
 
-COMMON = {"OWNER_ID", "BRIDGE_STATE", "MODE", "EXCLUDED_GROUP_ID"}
+COMMON = {"BRIDGE_SCOPE", "OWNER_ID", "BRIDGE_STATE", "MODE", "EXCLUDED_GROUP_ID"}
 CHAT = {"CHAT_BOT_TOKEN", "BRIDGE_SOCKET", "GATEWAY_USER"}
-FRONTEND = {"FRONTEND_BOT_TOKEN", "FRONTEND_URL", "FRONTEND_TOKEN"}
+FRONTEND = {"FRONTEND_URL", "FRONTEND_TOKEN"}
+DM = {"DM_FRONTEND_URL", "DM_FRONTEND_TOKEN"}
 POLICY = {"REPLY_MODE", "BOT_REPLY_LIMIT"}
 FRONTEND_OPTIONS = {"FRONTEND_FIELDS_JSON", "FRONTEND_PARAGRAPH_MARKER"}
 
@@ -32,15 +34,27 @@ def settings(files):
         role = cfg.get("MODE")
         if role not in ("frontend", "chat"):
             raise ValueError(f"Choose chat or frontend in config {index}")
-        needed = {"BRIDGE_STATE", "OWNER_ID"} | (CHAT if role == "chat" else FRONTEND)
+        active = scopes(cfg)
+        needed = {"BRIDGE_STATE", "OWNER_ID"}
+        if role == "chat":
+            needed |= CHAT
+        else:
+            needed.add("FRONTEND_BOT_TOKEN")
+            if "group" in active:
+                needed |= FRONTEND
+            if "dm" in active:
+                needed |= DM
         allowed = needed | COMMON
         if role == "frontend":
-            allowed |= POLICY | FRONTEND_OPTIONS
+            allowed |= POLICY | FRONTEND_OPTIONS | FRONTEND | DM | {"DM_TARGET"}
         if set(cfg) - allowed or any(not cfg.get(key) for key in needed):
             raise ValueError(f"Unexpected or missing field in config {index}")
         if role == "frontend":
             try:
-                private_options(cfg)
+                if "group" in active:
+                    private_options(cfg)
+                if "dm" in active:
+                    dm_options(cfg)
             except ValueError as exc:
                 raise ValueError(f"{exc} in config {index}") from None
         # A user may own any number of bots. Only resources must be unique.

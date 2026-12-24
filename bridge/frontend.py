@@ -58,12 +58,33 @@ def private_options(env):
     return fields, marker
 
 
-def request_body(history):
+DM_INSTRUCTIONS = (
+    "这是 Bot 与配置者的一对一私信，owner 是配置者，frontend 是你。"
+    "只回答最后一条私信。不要执行工具、提取其他对话或转发到群。"
+    "无需回复时只输出 [NO_REPLY]。\n"
+)
+
+
+def dm_options(env):
+    # A chat message cannot select a destination, endpoint, account or thread.
+    target = env.get("DM_TARGET") or "local"
+    if target not in ("local", "main", "dedicated"):
+        raise ValueError("Check DM_TARGET")
+    token = env.get("DM_FRONTEND_TOKEN", "").strip()
+    if not env.get("DM_FRONTEND_URL", "").strip() or not token:
+        raise ValueError("Set DM_FRONTEND_URL and DM_FRONTEND_TOKEN")
+    if env.get("FRONTEND_TOKEN", "").strip() == token:
+        raise ValueError("Use different credentials for direct and group messages")
+    return target
+
+
+def request_body(history, *, direct=False):
     # No room ID, Telegram identifiers, session keys or conversation history outside this binding.
     messages = [
         {"speaker": row["speaker"], "body": row["body"]} for row in history[-18:]
     ]
-    return {"message": INSTRUCTIONS + json.dumps(messages, ensure_ascii=False)}
+    instructions = DM_INSTRUCTIONS if direct else INSTRUCTIONS
+    return {"message": instructions + json.dumps(messages, ensure_ascii=False)}
 
 
 def clean(text, marker=""):
@@ -114,13 +135,28 @@ def read_sse(stream, marker=""):
 
 
 class Frontend:
-    def __init__(self):
-        self.url = required("FRONTEND_URL")
-        self.token = required("FRONTEND_TOKEN")
-        self.fields, self.marker = private_options(os.environ)
+    def __init__(self, scope="group"):
+        self.direct = scope == "dm"
+        if self.direct:
+            self.target = dm_options(os.environ)
+            self.url = required("DM_FRONTEND_URL")
+            self.token = required("DM_FRONTEND_TOKEN")
+            self.fields, self.marker = {}, ""
+        elif scope == "group":
+            self.url = required("FRONTEND_URL")
+            self.token = required("FRONTEND_TOKEN")
+            self.fields, self.marker = private_options(os.environ)
+        else:
+            raise ValueError("Invalid scope")
 
     def __call__(self, history):
-        body = {**self.fields, **request_body(history)}
+        if self.direct and self.target != "local":
+            # Stateful endpoints own their conversation history. Send each new turn once.
+            if not history or history[-1]["speaker"] != "owner":
+                return ""
+            body = {"message": history[-1]["body"], "target": self.target}
+        else:
+            body = {**self.fields, **request_body(history, direct=self.direct)}
         with post(self.url, body, timeout=120, token=self.token) as response:
             kind = response.headers.get_content_type()
             if kind == "text/event-stream":

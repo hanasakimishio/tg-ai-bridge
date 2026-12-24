@@ -12,22 +12,28 @@ function reply(data, status = 200) {
   });
 }
 
-function authorized(request) {
-  const expected = process.env.ACTION_TOKEN_SHA256;
+function authorizedScope(request) {
+  const group = process.env.ACTION_TOKEN_SHA256;
+  const dm = process.env.DM_ACTION_TOKEN_SHA256;
   const token = /^Bearer ([a-f0-9]{64})$/.exec(
     request.headers.get("authorization") || "",
   )?.[1];
-  return (
-    !!token &&
-    /^[a-f0-9]{64}$/.test(expected) &&
-    timingSafeEqual(
-      createHash("sha256").update(token).digest(),
-      Buffer.from(expected, "hex"),
+  if (!token || (group && group === dm)) return null;
+  const digest = createHash("sha256").update(token).digest();
+  for (const [scope, key] of [
+    ["group", group],
+    ["dm", dm],
+  ]) {
+    if (
+      /^[a-f0-9]{64}$/.test(key) &&
+      timingSafeEqual(digest, Buffer.from(key, "hex"))
     )
-  );
+      return scope;
+  }
+  return null;
 }
 
-async function payload(request) {
+async function payload(request, allowed) {
   const reader = request.body.getReader();
   let size = 0;
   const chunks = [];
@@ -42,14 +48,16 @@ async function payload(request) {
   }
   const data = JSON.parse(Buffer.concat(chunks).toString("utf8"));
   if (!data || typeof data !== "object" || Array.isArray(data)) return null;
-  const { action, ...args } = data;
-  return parseAction(action, args);
+  const { action, scope = "group", ...args } = data;
+  if (scope !== allowed) return null;
+  const parsed = parseAction(action, args);
+  return parsed ? { op: allowed, ...parsed } : null;
 }
 
 // One JSON request per socket, half-close, one line of JSON in response.
 function callStore(action) {
   const path = process.env.BRIDGE_SOCKET;
-  const body = JSON.stringify({ op: "group", ...action });
+  const body = JSON.stringify(action);
   if (!path?.startsWith("/") || Buffer.byteLength(body) > MAX_REQUEST)
     throw Error();
   return new Promise((resolve, reject) => {
@@ -81,8 +89,9 @@ function callStore(action) {
 }
 
 export async function POST(request) {
-  if (!authorized(request)) return reply({ error: "unauthorized" }, 401);
-  const action = await payload(request).catch(() => null);
+  const allowed = authorizedScope(request);
+  if (!allowed) return reply({ error: "unauthorized" }, 401);
+  const action = await payload(request, allowed).catch(() => null);
   if (!action) return reply({ error: "invalid_arguments" }, 400);
   if (request.signal.aborted) return reply({ error: "cancelled" }, 408);
   try {

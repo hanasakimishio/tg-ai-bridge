@@ -1,4 +1,10 @@
-# 部署 Telegram 混合群聊
+# 部署 TG AI Bridge
+
+**私信或两边同时接**　先看[私信指南](DIRECT.md)。`BRIDGE_SCOPE` 默认为 `group`，独立的 `chat` 和 `frontend` 还可以选 `dm` 或 `both`。只接私信时跳过群权限和群绑定，前端用 `DM_FRONTEND_URL`、`DM_FRONTEND_TOKEN` 代替群聊接口。网关私信凭据摘要填 `DM_ACTION_TOKEN_SHA256`。`paired` 只用于群聊。
+
+从旧版升级时保留原来的状态目录、套接字路径和群聊凭据。文档中的新路径只供首次安装参考。想开私信时先一起更新监听器、网关和 Worker，再按需开启。不要另起同一令牌的轮询器。
+
+## 群聊配置
 
 先跑通 [README 的本地测试](README.md#先在本机试跑)。下面按你想带入群的 AI 选择步骤。
 
@@ -24,9 +30,9 @@
 
 | 本地文件示例 | 模板 | 本机状态目录示例 |
 | --- | --- | --- |
-| `sky.env` | [chat.env.example](config/chat.env.example) | `/var/lib/telegram-group-bridge/sky` |
-| `garden.env` | [frontend.env.example](config/frontend.env.example) | `/var/lib/telegram-group-bridge/garden` |
-| `camera.env` | 再复制一份 [frontend.env.example](config/frontend.env.example) | `/var/lib/telegram-group-bridge/camera` |
+| `sky.env` | [chat.env.example](config/chat.env.example) | `/var/lib/tg-ai-bridge/sky` |
+| `garden.env` | [frontend.env.example](config/frontend.env.example) | `/var/lib/tg-ai-bridge/garden` |
+| `camera.env` | 再复制一份 [frontend.env.example](config/frontend.env.example) | `/var/lib/tg-ai-bridge/camera` |
 
 填好不同的 Bot 令牌、前端接口和各自的授权。两个前端 AI 共用一个应用时，应让服务端通过不同 API 路径或凭据选择各自的助手，隔离私聊记忆和会话。`EXCLUDED_GROUP_ID` 可留空，或填要排除的其他群号。
 
@@ -111,8 +117,8 @@ data: {}
 `chat` 和 `paired` 模式的网关使用 Linux `SO_PEERCRED` 区分进程身份。以下示例使用无登录服务账号 `bridge-store` 和 `bridge-web`，配对时另加 `bridge-relay`，都加入仅供这一部署使用的组 `bridge-ipc`。各服务使用不同的 UID。先在主机创建这些账号和组，再由系统管理员准备目录。
 
 ```sh
-install -d -m 0700 -o bridge-store -g bridge-ipc /var/lib/telegram-group-bridge
-install -d -m 2750 -o bridge-store -g bridge-ipc /run/telegram-group-bridge
+install -d -m 0700 -o bridge-store -g bridge-ipc /var/lib/tg-ai-bridge
+install -d -m 2750 -o bridge-store -g bridge-ipc /run/tg-ai-bridge
 ```
 
 `/run` 可能在重启时重建，请让服务管理器在每次启动前准备运行目录。目录 setgid 位让套接字继承共享组，套接字本身为 `0660`。信箱还会核对调用方的系统 UID。

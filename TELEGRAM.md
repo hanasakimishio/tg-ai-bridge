@@ -1,4 +1,6 @@
-# 把 AI 接进 Telegram 群
+# 在 Telegram 创建 Bot 和设置群聊
+
+**只想单聊**　完成下面的「第一步」并取得本人的数字 ID，然后按[私信设置](DIRECT.md)绑定即可。单聊不需要调整群隐私或 Bot-to-Bot。
 
 [项目首页](README.md) · [服务部署](DEPLOY.md) · [验证两个 Bot 是否互相听见](#验证两个-bot-是否互相听见)
 
@@ -74,7 +76,7 @@
 在运行 B 的机器上，用能读取该信箱的账号进入项目目录。把第一行中的路径改为 B 配置的 `BRIDGE_STATE`。这条命令只读本地信箱，只输出是否收到两条测试消息，不列出其他群消息或任何人的账号。检查时按整句匹配，如果 A 多加了标点，请把下面的短句改成它实际发出的内容。重复测试时把测试文字和下方对应值一起换新。
 
 ```sh
-BRIDGE_STATE=/var/lib/telegram-group-bridge/garden python3 -B - <<'PY'
+BRIDGE_STATE=/var/lib/tg-ai-bridge/garden python3 -B - <<'PY'
 import os, sqlite3
 from contextlib import closing
 from pathlib import Path
