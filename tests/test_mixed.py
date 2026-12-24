@@ -24,7 +24,7 @@ class MixedGroup(unittest.TestCase):
         self.heard = {}
         self.mid = 0
 
-    def add(self, owner, uid, mode="frontend", limit=1):
+    def add(self, owner, uid, mode="frontend", limit=1, policy="mention"):
         state = self.root / str(uid)
         state.mkdir()
         api = self.tg.bot(uid)
@@ -37,7 +37,7 @@ class MixedGroup(unittest.TestCase):
         cfg = Config(state, owner, uid, mode=mode, bot_reply_limit=limit)
         box = self.boxes[uid] = Mailbox(cfg, api)
         turn = answer if mode == "frontend" else None
-        self.bots[uid] = Relay(owner, api, turn, local=box.peer)
+        self.bots[uid] = Relay(owner, api, turn, local=box.peer, policy=policy)
         self.say(owner, "/bind@" + api.username)
         self.assertTrue(self.bound(uid))
 
@@ -62,6 +62,35 @@ class MixedGroup(unittest.TestCase):
 
     def web(self, uid, action, **kw):
         return self.boxes[uid].web({"op": "group", "action": action, "limit": 20, **kw})
+
+    def test_conversation_across_bots_without_mentions(self):
+        self.add(21, 41, "chat")
+        self.add(21, 42, policy="conversation", limit=2)
+        self.add(21, 43, policy="conversation", limit=0)
+        self.add(22, 51, "muse")
+        self.add(22, 52, policy="conversation", limit=2)
+        self.add(22, 53, policy="mention")
+        first = self.say(41, "I saw a meteor")
+        self.say(51, "me too")
+        # One burst consumes one evaluation on each listening frontend.
+        self.assertEqual(self.flush(), [42, 52])
+        for bot in self.bots.values():
+            bot.input(first)
+        self.assertFalse(self.flush())
+        self.say(51, "a second one")
+        self.assertEqual(self.flush(), [42, 52])
+        self.say(41, "@fixture_42 a third one")
+        self.assertFalse(self.flush())
+        # Still readable, with no new automatic call until a person speaks.
+        self.assertEqual(self.web(51, "tg_status")["unread"], 2)
+        self.assertEqual(self.web(41, "tg_status")["unread"], 2)
+        self.say(29, "@fixture_53 look at the sky")
+        self.assertEqual(self.flush(), [42, 43, 52, 53])
+        self.say(41, "look", reply_to_message=message("hi", who=51, bot=True))
+        self.assertEqual(self.flush(), [42, 52])
+        self.say(42, "me too")
+        self.assertEqual(self.flush(), [52])
+        self.assertFalse(self.flush())
 
     def test_two_operators_many_bots(self):
         # One person runs two Chat connectors plus two web assistants.
@@ -216,6 +245,6 @@ class MixedGroup(unittest.TestCase):
                 poll.assert_called_once()
                 relay = poll.call_args.args[0]
                 relay.input(message("/bind@" + api.username, who=21))
-                relay.input(message("@" + api.username, mid=2, who=24))
+                relay.input(message("clear sky tonight", mid=2, who=24))
                 self.assertEqual(bool(relay.call(op="pull")), mode == "frontend")
                 self.assertEqual(gateway.call_count, int(mode == "chat"))

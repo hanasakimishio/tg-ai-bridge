@@ -188,6 +188,8 @@ test(
         action: op,
         ...(op === "tg_wait" && { wait_seconds: 1 }),
       });
+      if (scope === "group") assert.match(read.json().participation, /无需 @/);
+      else assert.ok(!("participation" in read.json()));
       assert.deepEqual(
         read.json().messages.map((m) => m.text),
         [text],

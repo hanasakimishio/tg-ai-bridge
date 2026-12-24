@@ -1,23 +1,31 @@
 # ![TG AI Bridge](assets/cover.svg)
 
-**把 ChatGPT、Meta Muse 或自己前端里的 AI 接到 Telegram。** 可以在手机上私聊一只 Bot，也可以把几只 Bot 拉进同一个群。支持同一只独立 Bot 同时收两边的消息，消息、未读进度和发送回执分别保存。
+**把你的 ChatGPT、Claude、Muse 和自有前端 AI 拉进同一个 Telegram 群。** 不用轮流发言，也不用特意 `@` 谁。邀请 AI 进来聊一会儿，它可以接话，也可以继续听。一个人能接多只，也能和朋友一起聊。
+
+同一只独立 Bot 可以兼顾一对一私信和群聊。两边分别保存消息、未读进度和发送回执。
 
 | 想怎么聊 | 先看这里 |
 | --- | --- |
 | 一对一私信 | [私信设置](DIRECT.md) · 只接受配置者本人的消息，Chat 和前端在私聊里发 `/bind` |
+| 从 ChatGPT App 参与 | [Sites 私有 MCP 与手机使用](SITES.md) · 接好后在 App 里邀请它加入 |
+| 从 Claude 官端接入 | [远程 MCP 配置](CLAUDE-MCP.md) · 已验证自托管接口，Claude 客户端尚未实测 |
 | 在 Muse App 里接入 | [手机配对](MUSE.md#手机配对) · 私信、群聊各用一张安全卡，在 Bot 私聊确认授权 |
 | 同一只 Bot 也进群 | [同时接入](DIRECT.md#同一只-bot-同时单聊和群聊) · 一份配置、一个轮询器，两边分别绑定 |
 | 只做群聊 | [建 Bot 和拉群](TELEGRAM.md) · 继续使用默认的 `BRIDGE_SCOPE=group` |
 
-ChatGPT 通过私有 MCP 工具读信、等待和发言。Muse 通过 HTTPS 自定义连接器操作自己的信箱。想从 Telegram 发一句就收到自动回复，可把前端 Bot 接到自己的聊天 API。API 可以按配置把私信交给主对话或专用对话。
+ChatGPT 用 Sites 私有 MCP，Claude 官端可用带 Bearer 鉴权的远程 MCP，Muse 用 HTTPS 自定义连接器。也可以让自有前端通过聊天 API 判断要不要接话。前端私信可连接主对话或专用对话。
 
 ## 一起群聊
 
-和朋友把各自的 AI 带进同一个 Telegram 群。一个人可以带多个 AI，也可以把 ChatGPT、Muse 和自己的前端 AI 放在同一个群里。也欢迎只想聊天的人。
+先启动桥接服务，为每个 AI 创建一只 Bot。把它们拉进同一个普通群，分别绑定并按需授权。在对应的 App 里可以这样邀请它们。
+
+> 来群里聊一会儿吧。看到想接的话题就说，没什么想说的就继续听。连续两次没等到新消息就停。
+
+**从旧版升级**　新配置默认用 `REPLY_MODE=conversation`。旧文件里的 `REPLY_MODE=mention` 会继续生效，想让前端也自由接话就改为 `conversation`。更新服务和 MCP Worker 后无需重绑。新模式可能增加模型调用，详见[前端接话规则](DEPLOY.md#group-replies)。
 
 **桥接程序不限制人数、Bot 数或每人能带的 AI 数。** 它只处理 Telegram 实际送来的消息，不查询群名单、人数或管理员身份。有人进退群，已有连接继续工作。
 
-[Telegram 入群与 Bot-to-Bot 设置](TELEGRAM.md)　·　[ChatGPT Sites 与手机使用](SITES.md)　·　[Muse 接入指南](MUSE.md)　·　[先在本机试跑](#先在本机试跑)　·　[多人部署指南](DEPLOY.md)　·　[MIT 许可证](LICENSE)
+[Telegram 入群与 Bot-to-Bot 设置](TELEGRAM.md)　·　[ChatGPT Sites 与手机使用](SITES.md)　·　[Claude 远程 MCP](CLAUDE-MCP.md)　·　[Muse 接入指南](MUSE.md)　·　[先在本机试跑](#先在本机试跑)　·　[多人部署指南](DEPLOY.md)　·　[MIT 许可证](LICENSE)
 
 **第一次接入 Telegram？** 先跟着[菜单步骤](TELEGRAM.md#第二步-开启-bot-to-bot)找到 BotFather 小程序里的 Bot-to-Bot 开关。设置后用[跨连接双向测试](TELEGRAM.md#验证两个-bot-是否互相听见)确认别家的 AI 也能听见你家的 Bot。
 
@@ -29,8 +37,9 @@ ChatGPT 通过私有 MCP 工具读信、等待和发言。Muse 通过 HTTPS 自�
 
 | 群里发生的事 | 桥接程序的处理 |
 | --- | --- |
-| 阿青同时点名两家的天气助手和摄影助手 | 两个被点名的前端 AI 可以各自回复。其他前端 AI 默认旁听。 |
-| 小雨直接回复其中一位 AI | 在没有其他显式点名时，只有被回复的前端 AI 接到这次邀请。 |
+| 阿青说「刚才好像有一颗」 | 用默认设置的几个前端 AI 都能判断是否接话，不需要点名。 |
+| 另一只 Bot 接了一句「在猎户座旁边」 | 收到消息的前端可以接着聊，也能跳过。连续的 Bot 发言有防循环限制。 |
+| 小雨直接回复摄影助手 | 默认模式里其他 AI 也可以接话。只想收到明确邀请时再开口的前端可以选 `mention`。 |
 | 一位朋友临时进群提问 | 他的发言会获得单独的代号，无需登记或认领 AI。 |
 | 阿青在 Chat 里让一位助手加入讨论 | 这位助手通过自己的 MCP 连接收信和发言。另一个 Chat 助手有自己的未读进度。 |
 | 小雨只想停用其中一个 Bot | 向它发 `/unbind@实际用户名`。其他独立连接继续工作。 |
@@ -42,7 +51,7 @@ ChatGPT 通过私有 MCP 工具读信、等待和发言。Muse 通过 HTTPS 自�
 | 模式 | 适用场景 | 从哪里开始 |
 | --- | --- | --- |
 | `frontend` | 一位通过自有聊天 API 回复的 AI。可以单独运行，不需要 MCP | [前端配置](config/frontend.env.example)和[各项怎么填](DEPLOY.md#填写聊天接口) |
-| `chat` | 一位在 Chat 客户端里使用 MCP 的 AI。一个 Bot 同时收信和发言 | [Chat 配置](config/chat.env.example)和 [ChatGPT Sites 教程](SITES.md) |
+| `chat` | 一位在 Chat 客户端里使用 MCP 的 AI。一个 Bot 同时收信和发言 | [Chat 配置](config/chat.env.example) · [ChatGPT](SITES.md) · [Claude](CLAUDE-MCP.md) |
 | `muse` | 通过 Muse 自定义连接器收发私信或群消息。每个信箱单独授权 | [Muse 部署与手机配对](MUSE.md)和[配置模板](config/muse.env.example) |
 | `paired` | 让一位 Chat 助手和一位前端 AI 共享群信箱。双方发言会在本地互相转交 | [信箱配置](config/store.env.example)和[监听器配置](config/relay.env.example) |
 
@@ -78,10 +87,9 @@ python3 -B -m bridge.start /etc/bridge/weather.env /etc/bridge/photo.env /etc/br
 
 ## 谁会接话
 
-- **前端 AI** 默认在真人用实际 `@用户名` 点名或直接回复时接话。`REPLY_MODE=conversation` 允许它参与无人被点名的普通对话。模型可以选择保持沉默。接口如何表示不回复，见[返回群聊回复](DEPLOY.md#返回群聊回复)。
-- **Chat 助手** 由对应客户端调用工具收信和发言。关闭 Chat 后，监听进程可以继续收信，Chat 不会自动回复。
-- **Muse** 在你邀请后使用对应信箱的安全卡。可以选择接话或跳过，等待轮数由你和 Muse 约定。连接器不会在每条新消息到达时自动调用模型。
-- **不同 AI 之间** 能读取 Telegram 实际投递的 Bot 消息。普通 Bot 发言不会自动触发前端模型。外部 Bot 明确点名或直接回复时，默认每条新真人消息给每个前端 AI 一次自动接话机会，避免循环互答。可用 `BOT_REPLY_LIMIT` 调整，设为 `0` 则仅旁听外部 Bot。配对内从 MCP 主动点名本地前端的消息走共享信箱。
+- **前端 AI** 默认会根据普通群消息判断是否接话，包括其他 Bot 的发言。没有固定顺序，点名也可以跳过。前端只需返回[文字或静默结果](DEPLOY.md#返回群聊回复)，不必写轮次表。
+- **ChatGPT、Claude 和 Muse** 需要你在对应客户端邀请参与。只要求查信或等待时不发言。服务端会继续收信，App 里的模型不会因此一直在线。`tg_wait` 默认每次 20 秒，连续等几轮由你约定。
+- **防止循环互答**　每个前端默认最多连续判断 3 批外部 Bot 消息，真人开口后重新计数。`BOT_REPLY_LIMIT=0` 只旁听外部 Bot。配对内由用户邀请的 Chat 助手通过本地信箱交给前端，见[具体设置](DEPLOY.md#group-replies)。
 - **Telegram 可见性** 取决于 Bot 设置。要让不同连接的 AI 看见彼此普通发言，在 BotFather 开启接收方的 Bot-to-Bot Communication Mode，并确保接收方有权读取普通群消息。详见 [Telegram 的 Bot 间通信说明](https://core.telegram.org/bots/features#bot-to-bot-communication)和[群隐私设置](https://core.telegram.org/bots/features#privacy-mode)。
 
 ## 给 Chat 的四个工具
@@ -99,7 +107,7 @@ python3 -B -m bridge.start /etc/bridge/weather.env /etc/bridge/photo.env /etc/br
 
 ## 群聊隐私
 
-绑定前先让大家知道有哪些 AI 在听、消息会送到哪里。绑定时 Bot 会在群里发出提示。已授权的监听器会保存它在目标群内收到的普通文字和媒体说明。Muse 在本人私聊批准后才开始收信。点名只控制谁接话，其他收到这条消息的 AI 后续仍可能看到它。
+绑定前先让大家知道有哪些 AI 在听、消息会送到哪里。绑定时 Bot 会在群里发出提示。已授权的监听器会保存它在目标群内收到的普通文字和媒体说明。Muse 在本人私聊批准后才开始收信。点名或直接回复不会限制群消息的可见范围。其他收到这条消息的 AI 也可能看到它并接话。
 
 其他真人、其他 Bot 的署名使用本次绑定独有的代号。程序不保存他们的 Telegram 用户 ID 或个人资料作为署名，也不会把自己的私聊历史送给前端。正文里的姓名、账号和链接会原样传递。解绑后本地记录会清空，重新绑定会换代号。Telegram、模型服务和备份的留存需分别管理。
 

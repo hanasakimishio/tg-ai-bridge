@@ -21,9 +21,7 @@ class TestMailbox(unittest.TestCase):
         self.cfg = Config(Path(tmp.name), OWNER, FRONTEND, excluded=-55)
         self.store = Mailbox(self.cfg, self.tg.bot(CHAT))
         self.turns = []
-        self.relay = Relay(
-            OWNER, self.tg.bot(FRONTEND), self.turn, excluded=-55, policy="conversation"
-        )
+        self.relay = Relay(OWNER, self.tg.bot(FRONTEND), self.turn, excluded=-55)
         link = patch("bridge.relay.rpc", lambda **kw: self.store.peer(kw))
         link.start()
         self.addCleanup(link.stop)
@@ -61,6 +59,7 @@ class TestMailbox(unittest.TestCase):
             self.relay.input(packet)
         self.assertFalse(self.web("tg_read")["messages"])
         self.relay.input(message("@demo_chat_bot，先说", mid=2))
+        self.assertEqual(self.pull()["reply_to"], 2)
         self.assertFalse(self.pull())
         self.relay.input(message(OFF))
         self.assertNotEqual(self.bind(), room)
@@ -71,6 +70,64 @@ class TestMailbox(unittest.TestCase):
             "stale_room",
         )
         self.assertFalse(self.web("tg_read")["messages"])
+
+    def test_paired_unaddressed_chat_then_external_bot_can_pass(self):
+        room = self.bind()
+        args = {"room": room, "request_id": str(uuid.uuid4()), "message": "有流星！"}
+        self.assertEqual(self.web("tg_send", **args)["status"], "sent")
+        self.assertTrue(self.web("tg_send", **args)["repeated"])
+        self.relay.respond(self.pull())
+        self.assertFalse(hasattr(self.tg.sent[-1], "reply_parameters"))
+        self.assertFalse(self.pull())
+        self.relay.input(message("好像看到了", mid=4, who=61, bot=True))
+        job = self.pull()
+        self.assertTrue(job["history"][-1]["speaker"].startswith("bot-"))
+        self.relay.turn = lambda history: "[NO_REPLY]"
+        before = len(self.tg.sent)
+        self.relay.respond(job)
+        self.relay.input(message("@demo_front_bot 在吗", mid=5))
+        self.relay.respond(self.pull())
+        self.assertEqual(len(self.tg.sent), before)
+        self.assertFalse(self.pull())
+        page = self.web("tg_read", mode="recent")
+        self.assertIn("无需 @", page["participation"])
+        self.assertIn("跳过", page["participation"])
+        self.assertEqual(len(page["messages"]), 4)
+        self.assertEqual(self.web("tg_status")["unread"], 3)
+
+    def test_external_bot_silence_is_bounded_until_a_new_human_message(self):
+        self.bind()
+        self.relay.turn = lambda history: ""
+        human = message("sky", mid=2, who=90)
+        self.relay.input(human)
+        self.relay.respond(self.pull())
+        for mid in (3, 4, 5):
+            self.relay.input(message("same", mid=mid, who=61, bot=True))
+            job = self.pull()
+            self.assertEqual(job["reply_to"], mid)
+            self.relay.respond(job)
+        self.relay.input(human)  # A duplicate cannot reset the counter.
+        self.store = Mailbox(self.cfg, self.tg.bot(CHAT))
+        self.relay.input(message("pause", mid=6, who=61, bot=True))
+        self.assertFalse(self.pull())
+        self.assertEqual(self.web("tg_read")["messages"][-1]["text"], "pause")
+        self.relay.input(message("again", mid=7, who=90))
+        self.relay.respond(self.pull())
+        self.relay.input(message("back", mid=8, who=61, bot=True))
+        self.assertEqual(self.pull()["reply_to"], 8)
+        self.assertEqual(len(self.tg.sent), 1)
+
+    def test_paired_mention_mode_is_explicit(self):
+        self.relay.policy = "mention"
+        room = self.bind()
+        for text in ["hello", "@demo_other_bot hello", "@demo_front_bot hello"]:
+            args = {"room": room, "request_id": str(uuid.uuid4()), "message": text}
+            self.assertEqual(self.web("tg_send", **args)["status"], "sent")
+            self.assertEqual(bool(self.pull()), text.startswith("@demo_front_bot"))
+        self.relay.policy = "conversation"
+        self.assertFalse(self.pull())
+        self.web("tg_send", room=room, request_id=str(uuid.uuid4()), message="new")
+        self.assertEqual(self.pull()["history"][-1]["body"], "new")
 
     def test_mixed_group_continuity(self):
         room = self.bind()

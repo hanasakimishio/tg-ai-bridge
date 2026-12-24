@@ -50,7 +50,7 @@ class Relay:
         excluded=0,
         *,
         local=None,
-        policy="mention",
+        policy="conversation",
         scope="group",
         control=None,
         membership=None,
@@ -68,6 +68,8 @@ class Relay:
 
     def call(self, **args):
         args.update(peer=self.bot.id, listener=self.bot.username)
+        if args["op"] in ("bind", "pull"):
+            args["policy"] = self.policy
         return self.local(args) if self.local else rpc(**args)
 
     def direct(self, msg):
@@ -204,12 +206,8 @@ class Relay:
             if names
             else ((reply.get("from") or {}).get("id") == self.bot.id)
         )
-        ambient = (
-            self.policy == "conversation"
-            and not sender["is_bot"]
-            and not names
-            and not reply
-        )
+        # In conversation mode, a mention leaves others free to join or pass.
+        invite = self.policy == "conversation" or addressed
         self.call(
             op="input",
             chat=chat,
@@ -218,8 +216,8 @@ class Relay:
             bot=sender["is_bot"],
             mid=msg["message_id"],
             text=text,
-            direct=addressed,
-            ask=self.turn is not None and (addressed or ambient),
+            direct=addressed,  # Kept for older paired stores during an upgrade.
+            ask=self.turn is not None and invite,
         )
 
     def respond(self, job):
@@ -232,15 +230,14 @@ class Relay:
             text = clean(self.turn(job["history"]))
         if not text or not self.call(op="confirm", chat=chat, room=room).get("current"):
             return
-        saved = self.bot(
-            "sendMessage",
-            {
-                "chat_id": chat,
-                "text": text,
-                "reply_parameters": {"message_id": job["reply_to"]},
-                "link_preview_options": {"is_disabled": True},
-            },
-        )
+        data = {
+            "chat_id": chat,
+            "text": text,
+            "link_preview_options": {"is_disabled": True},
+        }
+        if self.scope == "dm" or self.policy == "mention":
+            data["reply_parameters"] = {"message_id": job["reply_to"]}
+        saved = self.bot("sendMessage", data)
         # Mirror our own successful send; never depend on bot-to-bot updates.
         self.call(
             op="frontend",
@@ -322,7 +319,7 @@ def main():
         raise ValueError("Paired mode only listens to groups")
     bot = Bot(required("FRONTEND_BOT_TOKEN"))
     Relay(
-        owner, bot, Frontend(), excluded, policy=os.getenv("REPLY_MODE", "mention")
+        owner, bot, Frontend(), excluded, policy=os.getenv("REPLY_MODE", "conversation")
     ).poll()
 
 

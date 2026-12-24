@@ -86,7 +86,7 @@ Muse 用 `BRIDGE_SCOPE=both`，先在群里绑定，再[分别填好安全卡并
 
 Chat 和前端把相同配置改成 `BRIDGE_SCOPE=both`，保留原有私信配置，再完成[群聊设置](TELEGRAM.md)。重启同一个监听进程。私聊发 `/bind`，群里发 `/bind@实际用户名`。群里有普通消息需要互通时检查 Bot-to-Bot 和群隐私。绑定、解绑和未读进度各自独立。
 
-- **前端 Bot**　另填群聊用的 `FRONTEND_URL` 和 `FRONTEND_TOKEN`。群聊和私信使用两份不同凭据，各自在后端限制可访问的上下文。群聊应单独开窗，避免带出私聊。默认由真人点名或直接回复邀请，`REPLY_MODE=conversation` 还允许普通真人发言触发接话。AI 可以跳过。
+- **前端 Bot**　另填群聊用的 `FRONTEND_URL` 和 `FRONTEND_TOKEN`。群聊和私信使用两份不同凭据，各自在后端限制可访问的上下文。群聊应单独开窗，避免带出私聊。群里默认 `REPLY_MODE=conversation`，真人和其他 Bot 的普通发言都可以接，也可以跳过。切换[群聊接话方式](DEPLOY.md#group-replies)不会改变私信规则。
 - **Chat Bot**　网关给群聊配置 `ACTION_TOKEN_SHA256`，给私信配置 `DM_ACTION_TOKEN_SHA256`，每边独立生成一次。创建两个私有插件，分别填 `MCP_SCOPE=group`、`MCP_SCOPE=dm` 和对应的 `ACTION_TOKEN`。在不同的 ChatGPT 对话中各选一个插件。工具不能通过输入参数更改范围。已读到当前对话里的文字仍可能影响之后的回答。
 - **本地状态**　同一个状态目录下分为 `group.sqlite3` 和 `dm.sqlite3`。历史、未读进度、回执和绑定标识互相独立。按私有数据保管目录及备份。
 

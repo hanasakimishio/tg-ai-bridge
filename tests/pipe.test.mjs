@@ -51,6 +51,10 @@ test("MCP advertises only four tools; other names and identities cannot call the
     ["tg_status", "tg_read", "tg_wait", "tg_send"],
   );
   assert.ok(tools.every((t) => t.inputSchema.additionalProperties === false));
+  for (const spec of tools.slice(1)) {
+    assert.match(spec.description, /无需 @/);
+    assert.match(spec.description, /可以跳过/);
+  }
   const init = await (
     await invoke("initialize", { protocolVersion: "2025-06-18" })
   ).json();
@@ -151,12 +155,36 @@ test(
       assert.ok(!result.isError, result.content[0].text);
       return JSON.parse(result.content[0].text);
     }
+    // A second client uses the self-hosted Bearer Worker with no Site identity.
+    const credential = key();
+    const headers = { Authorization: "Bearer " + credential };
+    const remote = {
+      ...env,
+      AUTH_MODE: "bearer",
+      MCP_TOKEN_SHA256: hash(credential),
+    };
+    const listed = await invoke("tools/list", {}, headers, remote);
+    assert.equal((await listed.json()).result.tools.length, 4);
+    async function runRemote(name, args = {}) {
+      const check = await invoke(
+        "tools/call",
+        { name, arguments: args },
+        headers,
+        remote,
+      );
+      const result = (await check.json()).result;
+      assert.ok(!result.isError, result.content[0].text);
+      return JSON.parse(result.content[0].text);
+    }
+    const state = await runRemote("tg_status");
     const { room, online, bound, self, frontend } = await run("tg_status");
+    assert.equal(state.room, room);
+    assert.equal(state.scope, "group");
     assert.equal(self, "@demo_chat_bot");
     assert.equal(frontend, "@demo_front_bot");
     assert.ok(bound && online && room);
     await request("owner");
-    const unread = await run("tg_wait", { wait_seconds: 1 });
+    const unread = await runRemote("tg_wait", { wait_seconds: 1 });
     assert.deepEqual(
       unread.messages.map((m) => m.text),
       ["hello", "hello owner"],
@@ -169,17 +197,19 @@ test(
       room,
       request_id: randomUUID(),
       reply_to: 2,
-      message: "@demo_front_bot hello",
+      message: "nice view",
     };
-    assert.equal((await run("tg_send", send)).status, "sent");
+    assert.equal((await runRemote("tg_send", send)).status, "sent");
     assert.ok((await run("tg_send", send)).repeated);
     const { sent } = await request("reply");
     assert.deepEqual(sent.slice(1), [
       "hello owner",
-      "@demo_front_bot hello",
+      "nice view",
       "hello chat",
     ]);
-    const recent = await run("tg_read", { mode: "recent" });
+    const recent = await runRemote("tg_read", { mode: "recent" });
+    assert.match(recent.participation, /无需 @/);
+    assert.match(unread.participation, /跳过/);
     assert.deepEqual(
       recent.messages.map((m) => m.speaker),
       ["owner", "frontend", "chat", "frontend"],

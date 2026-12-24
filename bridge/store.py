@@ -20,6 +20,13 @@ from pathlib import Path
 
 from .common import Bot, mentions, owner_and_exclusion, required, scopes, socket_path
 
+GROUP_PARTICIPATION = (
+    "仅在用户邀请的群聊时段内参与。只要求收信或等待时不要发言。"
+    "无需 @，不用轮流。根据上下文决定要不要接话，被点名也可以跳过。"
+    "跳过时不要发送任何文字或标记，避免复读、催答和互相接龙。"
+)
+DEFAULT_BOT_LIMIT = 3
+
 
 @dataclass(frozen=True)
 class Config:
@@ -28,7 +35,7 @@ class Config:
     peer: int
     excluded: int = 0
     mode: str = "paired"
-    bot_reply_limit: int = 1
+    bot_reply_limit: int = DEFAULT_BOT_LIMIT
     scope: str = "group"
 
 
@@ -42,6 +49,7 @@ class Mailbox:
         if (cfg.mode == "paired") != (cfg.peer != tg.id) or cfg.bot_reply_limit < 0:
             raise ValueError("Check bot settings")
         self.listener_name = ""
+        self.listener_policy = "mention"  # Older paired listeners may omit policy.
         if cfg.scope not in ("group", "dm") or (
             cfg.scope == "dm" and cfg.mode == "paired"
         ):
@@ -113,18 +121,13 @@ class Mailbox:
             speaker = f"{kind}-{tag}"
         ask = self.cfg.mode not in ("chat", "muse") and bool(body["ask"])
         if bot:
-            ask = ask and body["direct"] and binding["bot_budget"] > 0
+            ask = ask and self.cfg.bot_reply_limit > 0 and binding["bot_budget"] > 0
         inserted = db.execute(
             "INSERT OR IGNORE INTO events(mid,speaker,body,ask) VALUES(?,?,?,?)",
             (body["mid"], speaker, body["text"][:4096], int(ask)),
         ).rowcount
-        if inserted:
-            if not bot:
-                db.execute(
-                    "UPDATE binding SET bot_budget=?", (self.cfg.bot_reply_limit,)
-                )
-            elif ask:
-                db.execute("UPDATE binding SET bot_budget=bot_budget-1")
+        if inserted and not bot:
+            db.execute("UPDATE binding SET bot_budget=?", (self.cfg.bot_reply_limit,))
         return {"status": "saved" if inserted else "duplicate"}
 
     def peer(self, body):
@@ -141,8 +144,8 @@ class Mailbox:
                     return {"status": "occupied"}
                 if not b:
                     db.execute(
-                        "INSERT INTO binding(slot,chat,room,peer,owner,bot,mode,salt) "
-                        "VALUES(1,?,?,?,?,?,?,?)",
+                        "INSERT INTO binding(slot,chat,room,peer,owner,bot,mode,salt,bot_budget) "
+                        "VALUES(1,?,?,?,?,?,?,?,?)",
                         (
                             chat,
                             str(uuid.uuid4()),
@@ -151,28 +154,40 @@ class Mailbox:
                             self.tg.id,
                             self.cfg.mode,
                             os.urandom(32),
+                            self.cfg.bot_reply_limit,
                         ),
                     )
                 self.last_peer = time.monotonic()
                 self.listener_name = body["listener"].casefold()
+                self.listener_policy = body.get("policy", "mention")
                 return {"status": "bound", "mode": self.cfg.mode}
             if op == "pull":
                 self.last_peer = time.monotonic()
                 self.listener_name = body["listener"].casefold()
+                self.listener_policy = body.get("policy", "mention")
                 self.peer_busy_until = 0
                 if not b or self.cfg.mode in ("chat", "muse"):
                     return {}
-                # End on the actual trigger. Later messages for a different bot
-                # should not become the target of a pending response.
+                # Include context only through the newest eligible group message.
                 # Owner DMs go to the frontend in order, even when several arrive at once.
                 order = "ASC" if self.cfg.scope == "dm" else "DESC"
                 trigger = db.execute(
-                    "SELECT seq,mid FROM events WHERE ask=1 ORDER BY seq "
+                    "SELECT seq,mid,speaker FROM events WHERE ask=1 ORDER BY seq "
                     + order
                     + " LIMIT 1"
                 ).fetchone()
                 if not trigger:
                     return {}
+                # Charge one evaluation for a burst, even if the model stays quiet.
+                # Neither duplicates nor a full queue of bot posts can renew the cap.
+                if trigger["speaker"].startswith("bot-"):
+                    budget = min(b["bot_budget"], self.cfg.bot_reply_limit)
+                    if not budget:
+                        db.execute(
+                            "UPDATE events SET ask=0 WHERE seq<=?", (trigger["seq"],)
+                        )
+                        return {}
+                    db.execute("UPDATE binding SET bot_budget=?", (budget - 1,))
                 self.peer_busy_until = time.monotonic() + 180
                 rows = db.execute(
                     "SELECT speaker,body FROM events WHERE seq<=? ORDER BY seq DESC LIMIT 18",
@@ -256,19 +271,9 @@ class Mailbox:
                     )
                 return {"status": "uncertain"}
             with self.db() as db:
-                handles = mentions(text)
-                ask = self.cfg.mode == "paired" and (
-                    self.listener_name in handles
-                    if handles
-                    else (
-                        reply is not None
-                        and db.execute(
-                            "SELECT 1 FROM events WHERE mid=? AND speaker='frontend'",
-                            (reply,),
-                        ).fetchone()
-                        is not None
-                    )
-                )
+                ask = False
+                if self.cfg.mode == "paired":
+                    ask = self._invite_paired(db, text, reply)
                 db.execute(
                     "INSERT INTO events(mid,speaker,body,received,ask) VALUES(?,?,?,1,?)",
                     (
@@ -282,6 +287,21 @@ class Mailbox:
                     "UPDATE receipts SET status='sent',mid=? WHERE id=?", (mid, key)
                 )
             return {"status": "sent", "message_id": mid}
+
+    def _invite_paired(self, db, text, reply):
+        # Locally confirmed MCP posts are already part of a user-invited chat.
+        if self.listener_policy == "conversation":
+            return True
+        handles = mentions(text)
+        if handles:
+            return self.listener_name in handles
+        return (
+            reply is not None
+            and db.execute(
+                "SELECT 1 FROM events WHERE mid=? AND speaker='frontend'", (reply,)
+            ).fetchone()
+            is not None
+        )
 
     def web(self, body):
         action = body["action"]
@@ -346,7 +366,7 @@ class Mailbox:
                             "UPDATE events SET received=1 WHERE seq=?",
                             [(r["seq"],) for r in page],
                         )
-                    return {
+                    result = {
                         "room": room,
                         "messages": [
                             {k: r[k] for k in ("message_id", "speaker", "text")}
@@ -355,6 +375,9 @@ class Mailbox:
                         "has_more": len(rows) > limit,
                         "timed_out": not rows and action == "tg_wait",
                     }
+                    if self.cfg.scope == "group":
+                        result["participation"] = GROUP_PARTICIPATION
+                    return result
             time.sleep(0.35)
 
 
@@ -453,7 +476,12 @@ def main():
         bot = Bot(required(role.upper() + "_BOT_TOKEN"))
         peer = int(required("FRONTEND_BOT_ID")) if mode == "paired" else bot.id
         cfg = Config(
-            state, owner, peer, excluded, mode, int(os.getenv("BOT_REPLY_LIMIT", "1"))
+            state,
+            owner,
+            peer,
+            excluded,
+            mode,
+            int(os.getenv("BOT_REPLY_LIMIT", str(DEFAULT_BOT_LIMIT))),
         )
         active = scopes(os.environ)
         if mode == "paired":
@@ -478,7 +506,7 @@ def main():
                     Frontend(scope=s) if mode == "frontend" else None,
                     excluded,
                     local=box.peer,
-                    policy=os.getenv("REPLY_MODE", "mention"),
+                    policy=os.getenv("REPLY_MODE", "conversation"),
                     scope=s,
                 )
                 for s, box in stores.items()
