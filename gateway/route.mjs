@@ -33,7 +33,7 @@ function authorizedScope(request) {
   return null;
 }
 
-async function payload(request, allowed) {
+export async function readJson(request) {
   const reader = request.body.getReader();
   let size = 0;
   const chunks = [];
@@ -48,6 +48,12 @@ async function payload(request, allowed) {
   }
   const data = JSON.parse(Buffer.concat(chunks).toString("utf8"));
   if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+  return data;
+}
+
+async function payload(request, allowed) {
+  const data = await readJson(request);
+  if (!data) return null;
   const { action, scope = "group", ...args } = data;
   if (scope !== allowed) return null;
   const parsed = parseAction(action, args);
@@ -55,8 +61,7 @@ async function payload(request, allowed) {
 }
 
 // One JSON request per socket, half-close, one line of JSON in response.
-function callStore(action) {
-  const path = process.env.BRIDGE_SOCKET;
+export function callStore(action, path = process.env.BRIDGE_SOCKET) {
   const body = JSON.stringify(action);
   if (!path?.startsWith("/") || Buffer.byteLength(body) > MAX_REQUEST)
     throw Error();

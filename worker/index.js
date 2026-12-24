@@ -169,7 +169,7 @@ async function rpc(request, env) {
         : scope === "dm"
           ? "tg-ai-bridge-dm"
           : "tg-ai-bridge",
-    version: "2.1.0",
+    version: "2.2.0",
   };
   const capabilities = { tools: {} };
   switch (msg.method) {

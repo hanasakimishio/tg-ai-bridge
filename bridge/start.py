@@ -11,7 +11,7 @@ from .common import scopes
 from .frontend import dm_options, private_options
 
 COMMON = {"BRIDGE_SCOPE", "OWNER_ID", "BRIDGE_STATE", "MODE", "EXCLUDED_GROUP_ID"}
-CHAT = {"CHAT_BOT_TOKEN", "BRIDGE_SOCKET", "GATEWAY_USER"}
+SOCKET = {"BRIDGE_SOCKET", "GATEWAY_USER"}
 FRONTEND = {"FRONTEND_URL", "FRONTEND_TOKEN"}
 DM = {"DM_FRONTEND_URL", "DM_FRONTEND_TOKEN"}
 POLICY = {"REPLY_MODE", "BOT_REPLY_LIMIT"}
@@ -32,12 +32,12 @@ def settings(files):
                 raise ValueError(f"Invalid syntax in config {index}")
             cfg[key] = value.strip()
         role = cfg.get("MODE")
-        if role not in ("frontend", "chat"):
-            raise ValueError(f"Choose chat or frontend in config {index}")
+        if role not in ("frontend", "chat", "muse"):
+            raise ValueError(f"Choose chat, muse or frontend in config {index}")
         active = scopes(cfg)
         needed = {"BRIDGE_STATE", "OWNER_ID"}
-        if role == "chat":
-            needed |= CHAT
+        if role in ("chat", "muse"):
+            needed |= SOCKET | {role.upper() + "_BOT_TOKEN"}
         else:
             needed.add("FRONTEND_BOT_TOKEN")
             if "group" in active:
@@ -66,7 +66,7 @@ def settings(files):
             )
         bot_ids.add(bot_id)
         states.add(state.resolve())
-        if role == "chat":
+        if role in ("chat", "muse"):
             socket = Path(cfg["BRIDGE_SOCKET"])
             if not socket.is_absolute() or socket.resolve() in sockets:
                 raise ValueError(f"Check socket in config {index}")

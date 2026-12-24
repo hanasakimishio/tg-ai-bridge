@@ -35,7 +35,7 @@ class Config:
 class Mailbox:
     def __init__(self, cfg, tg):
         self.cfg, self.tg = cfg, tg
-        if cfg.mode not in ("chat", "frontend", "paired"):
+        if cfg.mode not in ("chat", "frontend", "paired", "muse"):
             raise ValueError("Unknown mode")
         if min(cfg.owner, cfg.peer, tg.id) < 1 or cfg.owner in (cfg.peer, tg.id):
             raise ValueError("Invalid local account settings")
@@ -111,7 +111,7 @@ class Mailbox:
                 :12
             ]
             speaker = f"{kind}-{tag}"
-        ask = self.cfg.mode != "chat" and bool(body["ask"])
+        ask = self.cfg.mode not in ("chat", "muse") and bool(body["ask"])
         if bot:
             ask = ask and body["direct"] and binding["bot_budget"] > 0
         inserted = db.execute(
@@ -160,7 +160,7 @@ class Mailbox:
                 self.last_peer = time.monotonic()
                 self.listener_name = body["listener"].casefold()
                 self.peer_busy_until = 0
-                if not b or self.cfg.mode == "chat":
+                if not b or self.cfg.mode in ("chat", "muse"):
                     return {}
                 # End on the actual trigger. Later messages for a different bot
                 # should not become the target of a pending response.
@@ -202,7 +202,7 @@ class Mailbox:
                 return {"current": True}
             if op == "input":
                 return self._receive(db, b, body)
-            if op == "frontend" and self.cfg.mode != "chat":
+            if op == "frontend" and self.cfg.mode not in ("chat", "muse"):
                 db.execute(
                     "INSERT OR IGNORE INTO events(mid,speaker,body) VALUES(?,?,?)",
                     (body["mid"], "frontend", body["text"][:4096]),
@@ -271,7 +271,12 @@ class Mailbox:
                 )
                 db.execute(
                     "INSERT INTO events(mid,speaker,body,received,ask) VALUES(?,?,?,1,?)",
-                    (mid, "chat", text, int(ask)),
+                    (
+                        mid,
+                        "muse" if self.cfg.mode == "muse" else "chat",
+                        text,
+                        int(ask),
+                    ),
                 )
                 db.execute(
                     "UPDATE receipts SET status='sent',mid=? WHERE id=?", (mid, key)
@@ -437,16 +442,15 @@ def main():
     state = Path(required("BRIDGE_STATE"))
     owner, excluded = owner_and_exclusion()
     mode = required("MODE")
-    if mode not in ("chat", "frontend", "paired") or not state.is_absolute():
+    if mode not in ("chat", "frontend", "paired", "muse") or not state.is_absolute():
         raise ValueError("Check MODE and BRIDGE_STATE")
     state.mkdir(mode=0o700, parents=True, exist_ok=True)
     if state.stat().st_mode & 0o077:
         raise ValueError("Protect the state directory")
     with (state / "store.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        bot = Bot(
-            required("FRONTEND_BOT_TOKEN" if mode == "frontend" else "CHAT_BOT_TOKEN")
-        )
+        role = "chat" if mode == "paired" else mode
+        bot = Bot(required(role.upper() + "_BOT_TOKEN"))
         peer = int(required("FRONTEND_BOT_ID")) if mode == "paired" else bot.id
         cfg = Config(
             state, owner, peer, excluded, mode, int(os.getenv("BOT_REPLY_LIMIT", "1"))
@@ -460,22 +464,29 @@ def main():
                 listener.serve_forever()
             return
         stores = {s: Mailbox(replace(cfg, scope=s), bot) for s in active}
-        relays = [
-            Relay(
-                owner,
-                bot,
-                Frontend(scope=s) if mode == "frontend" else None,
-                excluded,
-                local=box.peer,
-                policy=os.getenv("REPLY_MODE", "mention"),
-                scope=s,
-            )
-            for s, box in stores.items()
-        ]
+        if mode == "muse":
+            from .muse import Muse
+
+            store = Muse(stores)
+            relays = store.listeners
+        else:
+            store = Mailboxes(stores)
+            relays = [
+                Relay(
+                    owner,
+                    bot,
+                    Frontend(scope=s) if mode == "frontend" else None,
+                    excluded,
+                    local=box.peer,
+                    policy=os.getenv("REPLY_MODE", "mention"),
+                    scope=s,
+                )
+                for s, box in stores.items()
+            ]
         if mode == "frontend":
             relays[0].poll(*relays[1:])
             return
-        with gateway_socket(Mailboxes(stores)) as listener:
+        with gateway_socket(store) as listener:
             threading.Thread(target=listener.serve_forever, daemon=True).start()
             try:
                 relays[0].poll(*relays[1:])

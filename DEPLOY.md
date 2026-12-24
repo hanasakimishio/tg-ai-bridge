@@ -1,6 +1,8 @@
 # 部署 TG AI Bridge
 
-**私信或两边同时接**　先看[私信指南](DIRECT.md)。`BRIDGE_SCOPE` 默认为 `group`，独立的 `chat` 和 `frontend` 还可以选 `dm` 或 `both`。只接私信时跳过群权限和群绑定，前端用 `DM_FRONTEND_URL`、`DM_FRONTEND_TOKEN` 代替群聊接口。网关私信凭据摘要填 `DM_ACTION_TOKEN_SHA256`。`paired` 只用于群聊。
+**用 Meta Muse 接入**　直接看 [Muse 部署与手机配对](MUSE.md)。独立的 `muse` 模式支持 `dm`、`group`、`both`，有自己的 HTTPS 网关和安全卡，无需部署 Worker。
+
+**私信或两边同时接**　先看[私信指南](DIRECT.md)。`BRIDGE_SCOPE` 默认为 `group`，独立的 `chat` 和 `frontend` 还可以选 `dm` 或 `both`。只接私信时跳过群权限和群绑定，前端用 `DM_FRONTEND_URL`、`DM_FRONTEND_TOKEN` 代替群聊接口。Chat 网关私信凭据摘要填 `DM_ACTION_TOKEN_SHA256`。`paired` 只用于群聊。
 
 从旧版升级时保留原来的状态目录、套接字路径和群聊凭据。文档中的新路径只供首次安装参考。想开私信时先一起更新监听器、网关和 Worker，再按需开启。不要另起同一令牌的轮询器。
 
@@ -12,6 +14,7 @@
 | --- | --- | --- |
 | 一个或多个自有前端 AI | 每位 AI 一个 Telegram Bot，独立配置聊天 API 和状态目录。Python 3.11+，macOS 或 Linux | 第 1、2、3、6 节 |
 | 一个或多个 Chat 助手 | 每位助手一个 Bot、一个独立的网关和私有 MCP 连接。Linux、Python 3.11+、Node.js 22+ | 第 1、2、4、5、6 节 |
+| Meta Muse | 独立 Bot、HTTPS 网关和 Muse 安全卡。Linux、Python 3.11+、Node.js 22+ | [Muse 专用步骤](MUSE.md) |
 | 想把两个 Bot 的发言直接互相转交 | 选择 `paired`，同时准备聊天 API、前端 Bot、Chat Bot 和 MCP 连接 | 第 1、3、4、5、6 节 |
 
 ## 1　Telegram 设置
@@ -112,9 +115,11 @@ data: {}
 
 监听器忽略 `init`、`thinking` 和 `ping` 事件。遇到工具调用、错误、未知事件类型或未完成的流时，跳过这一轮。未配置的方括号大写控制标记也会阻止整条回复发出。接口端应直接返回可以公开的内容。可用[模拟接口](tests/fixture.py)核对两种返回格式。
 
+<a id="gateway-accounts"></a>
+
 ## 4　Chat 网关和可选的配对连接
 
-`chat` 和 `paired` 模式的网关使用 Linux `SO_PEERCRED` 区分进程身份。以下示例使用无登录服务账号 `bridge-store` 和 `bridge-web`，配对时另加 `bridge-relay`，都加入仅供这一部署使用的组 `bridge-ipc`。各服务使用不同的 UID。先在主机创建这些账号和组，再由系统管理员准备目录。
+`chat`、`muse` 和 `paired` 模式的网关使用 Linux `SO_PEERCRED` 区分进程身份。以下示例使用无登录服务账号 `bridge-store` 和 `bridge-web`，配对时另加 `bridge-relay`，都加入仅供这一部署使用的组 `bridge-ipc`。各服务使用不同的 UID。先在主机创建这些账号和组，再由系统管理员准备目录。
 
 ```sh
 install -d -m 0700 -o bridge-store -g bridge-ipc /var/lib/tg-ai-bridge

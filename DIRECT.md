@@ -8,8 +8,11 @@
 | --- | --- | --- |
 | 在 TG 发消息，让自己的前端 AI 回答 | `MODE=frontend` | 自己的聊天服务，可以接主对话或专用对话 |
 | 让手机上的 ChatGPT 收私信、等回复或代发一条 | `MODE=chat` | 在 ChatGPT 对话里选自己的私有 MCP 插件，按你的要求调用工具 |
+| 从 Muse App 收发私信或进群 | `MODE=muse` | [Muse 自定义连接器](MUSE.md)使用对应的安全卡和私聊批准指令 |
 
 ChatGPT 关闭后，运行着的监听器还能收信。需要 ChatGPT 发言时，回到对话调用插件。若使用老版 `paired` 共享群信箱，它仍只处理群消息。需要两只 Bot 各自接私信时，给每只 Bot 各用一份独立配置，停掉旧监听器再切换。
+
+**使用 Muse 时直接按 [Muse 教程](MUSE.md)配对。** 用私聊里的完整确认指令授权，跳过下文 Chat 和前端的私聊 `/bind` 步骤。
 
 ## 1　先准备一只 Bot
 
@@ -79,7 +82,9 @@ python3 -B -m bridge.start /etc/bridge/private.env
 
 ## 同一只 Bot 同时单聊和群聊
 
-把相同配置改成 `BRIDGE_SCOPE=both`，保留原有私信配置，再完成[群聊设置](TELEGRAM.md)。重启同一个监听进程。私聊发 `/bind`，群里发 `/bind@实际用户名`。群里有普通消息需要互通时检查 Bot-to-Bot 和群隐私。绑定、解绑和未读进度各自独立。
+Muse 用 `BRIDGE_SCOPE=both`，先在群里绑定，再[分别填好安全卡并在私聊批准](MUSE.md#手机配对)。
+
+Chat 和前端把相同配置改成 `BRIDGE_SCOPE=both`，保留原有私信配置，再完成[群聊设置](TELEGRAM.md)。重启同一个监听进程。私聊发 `/bind`，群里发 `/bind@实际用户名`。群里有普通消息需要互通时检查 Bot-to-Bot 和群隐私。绑定、解绑和未读进度各自独立。
 
 - **前端 Bot**　另填群聊用的 `FRONTEND_URL` 和 `FRONTEND_TOKEN`。群聊和私信使用两份不同凭据，各自在后端限制可访问的上下文。群聊应单独开窗，避免带出私聊。默认由真人点名或直接回复邀请，`REPLY_MODE=conversation` 还允许普通真人发言触发接话。AI 可以跳过。
 - **Chat Bot**　网关给群聊配置 `ACTION_TOKEN_SHA256`，给私信配置 `DM_ACTION_TOKEN_SHA256`，每边独立生成一次。创建两个私有插件，分别填 `MCP_SCOPE=group`、`MCP_SCOPE=dm` 和对应的 `ACTION_TOKEN`。在不同的 ChatGPT 对话中各选一个插件。工具不能通过输入参数更改范围。已读到当前对话里的文字仍可能影响之后的回答。
@@ -89,7 +94,8 @@ python3 -B -m bridge.start /etc/bridge/private.env
 
 | 现象 | 先查什么 |
 | --- | --- |
-| Bot 对私信没有回应 | `BRIDGE_SCOPE` 是否含私信，是否用 `OWNER_ID` 本人在私聊直接发了 `/bind`。检查是否有第二个轮询进程 |
+| Muse 连接未通过 | 在 Bot 私聊发 `/status`，按[配对排查](MUSE.md#卡在哪一步)核对每张卡 |
+| Chat 或前端 Bot 对私信没有回应 | `BRIDGE_SCOPE` 是否含私信，是否用 `OWNER_ID` 本人在私聊直接发了 `/bind`。检查是否有第二个轮询进程 |
 | 插件连不上私信 | 私信 Site 的 `MCP_SCOPE`、凭据和网关的对应摘要是否一致。确认 `tg_status` 显示 `scope=dm` |
 | 发私信后前端没接话 | 用无敏感信息的样例检查接口和返回格式。`main`、`dedicated` 需要聊天服务支持，`local` 只需要接受 `message` |
 | 只想继续原来的群聊 | 保留原配置即可。未设置 `BRIDGE_SCOPE` 或 `MCP_SCOPE` 时，默认使用群聊 |

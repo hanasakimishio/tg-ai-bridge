@@ -52,6 +52,8 @@ class Relay:
         local=None,
         policy="mention",
         scope="group",
+        control=None,
+        membership=None,
     ):
         if policy not in ("mention", "conversation"):
             raise ValueError("Unknown REPLY_MODE")
@@ -60,6 +62,8 @@ class Relay:
         if scope not in ("group", "dm") or (scope == "dm" and local is None):
             raise ValueError("DMs require a standalone mailbox")
         self.scope = scope
+        self.control = control
+        self.membership = membership
         self.last_poll = 0
 
     def call(self, **args):
@@ -77,16 +81,12 @@ class Relay:
             or chat["id"] != self.owner
             or sender["id"] != self.owner
             or sender.get("is_bot") is not False
+            or any(k.startswith("forward_") for k in msg)
             or any(
                 k in msg
                 for k in (
                     "sender_chat",
                     "via_bot",
-                    "forward_origin",
-                    "forward_from",
-                    "forward_from_chat",
-                    "forward_sender_name",
-                    "forward_date",
                     "business_connection_id",
                     "is_automatic_forward",
                 )
@@ -98,6 +98,14 @@ class Relay:
             return
         if text.startswith("/"):
             if not msg.get("text"):
+                return
+            if self.control:
+                note = self.control(text)
+                if note:
+                    self.bot(
+                        "sendMessage",
+                        {"chat_id": self.owner, "text": note, "protect_content": True},
+                    )
                 return
             command = text.casefold().removesuffix("@" + self.bot.username.casefold())
             if command == "/start":
@@ -158,8 +166,15 @@ class Relay:
             if (
                 uid != self.owner
                 or sender["is_bot"]
-                or msg.get("forward_origin")
-                or msg.get("via_bot")
+                or any(k.startswith("forward_") for k in msg)
+                or any(
+                    k in msg
+                    for k in (
+                        "via_bot",
+                        "is_automatic_forward",
+                        "business_connection_id",
+                    )
+                )
                 or not msg.get("text")
             ):
                 return
@@ -169,6 +184,7 @@ class Relay:
             result = self.call(op="bind" if bind else "unbind", owner=uid, chat=chat)
             line = {
                 "bound": "群聊已连接。本 Bot 可见的群消息会存入本地信箱，并可能交给 AI 处理。",
+                "awaiting_approval": "群聊已绑定。配置者在私聊批准后，本 Bot 可见的群消息会存入本地信箱，并可能交给 Muse 处理。",
                 "closed": "此连接已断开。",
                 "occupied": "请先在原群解除绑定。",
                 "unbound": "此连接没有绑定这个群。",
@@ -255,6 +271,8 @@ class Relay:
 
     def update(self, update):
         # Existing pollers can forward each update here instead of starting another poller.
+        if self.membership and "my_chat_member" in update:
+            self.membership(update["my_chat_member"])
         if "message" in update:
             self.input(update["message"])
 
@@ -267,6 +285,9 @@ class Relay:
         if self.bot("getWebhookInfo", {}).get("url"):
             raise RuntimeError("An existing webhook must be handled separately")
         offset = 0
+        allowed = ["message"]
+        if any(r.membership for r in listeners):
+            allowed.append("my_chat_member")
         for relay in listeners:
             threading.Thread(
                 target=relay.watch, name=relay.scope + "-turns", daemon=True
@@ -278,7 +299,7 @@ class Relay:
                     {
                         "timeout": 25,
                         "offset": offset,
-                        "allowed_updates": ["message"],
+                        "allowed_updates": allowed,
                     },
                     timeout=40,
                 )

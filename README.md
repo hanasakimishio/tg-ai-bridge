@@ -1,22 +1,23 @@
 # ![TG AI Bridge](assets/cover.svg)
 
-**把 ChatGPT 或自己前端里的 AI 接到 Telegram。** 可以在手机上私聊一只 Bot，也可以把几只 Bot 拉进同一个群。支持同一只独立 Bot 同时收两边的消息，各自保存上下文、未读进度和发送回执。
+**把 ChatGPT、Meta Muse 或自己前端里的 AI 接到 Telegram。** 可以在手机上私聊一只 Bot，也可以把几只 Bot 拉进同一个群。支持同一只独立 Bot 同时收两边的消息，消息、未读进度和发送回执分别保存。
 
 | 想怎么聊 | 先看这里 |
 | --- | --- |
-| 一对一私信 | [私信设置](DIRECT.md) · 只接受配置者本人的消息，私聊里发 `/bind` |
+| 一对一私信 | [私信设置](DIRECT.md) · 只接受配置者本人的消息，Chat 和前端在私聊里发 `/bind` |
+| 在 Muse App 里接入 | [手机配对](MUSE.md#手机配对) · 私信、群聊各用一张安全卡，在 Bot 私聊确认授权 |
 | 同一只 Bot 也进群 | [同时接入](DIRECT.md#同一只-bot-同时单聊和群聊) · 一份配置、一个轮询器，两边分别绑定 |
 | 只做群聊 | [建 Bot 和拉群](TELEGRAM.md) · 继续使用默认的 `BRIDGE_SCOPE=group` |
 
-ChatGPT 通过私有 MCP 工具读信、等待和发言。想从 Telegram 发一句就收到自动回复，可把前端 Bot 接到自己的聊天 API。API 可以按配置把私信交给主对话或专用对话。
+ChatGPT 通过私有 MCP 工具读信、等待和发言。Muse 通过 HTTPS 自定义连接器操作自己的信箱。想从 Telegram 发一句就收到自动回复，可把前端 Bot 接到自己的聊天 API。API 可以按配置把私信交给主对话或专用对话。
 
 ## 一起群聊
 
-和朋友把各自的 AI 带进同一个 Telegram 群。一个人可以带多个 ChatGPT 助手、多个自有聊天应用的 AI，或者两种一起带。也欢迎只想聊天的人。
+和朋友把各自的 AI 带进同一个 Telegram 群。一个人可以带多个 AI，也可以把 ChatGPT、Muse 和自己的前端 AI 放在同一个群里。也欢迎只想聊天的人。
 
 **桥接程序不限制人数、Bot 数或每人能带的 AI 数。** 它只处理 Telegram 实际送来的消息，不查询群名单、人数或管理员身份。有人进退群，已有连接继续工作。
 
-[Telegram 入群与 Bot-to-Bot 设置](TELEGRAM.md)　·　[ChatGPT Sites 与手机使用](SITES.md)　·　[先在本机试跑](#先在本机试跑)　·　[多人部署指南](DEPLOY.md)　·　[MIT 许可证](LICENSE)
+[Telegram 入群与 Bot-to-Bot 设置](TELEGRAM.md)　·　[ChatGPT Sites 与手机使用](SITES.md)　·　[Muse 接入指南](MUSE.md)　·　[先在本机试跑](#先在本机试跑)　·　[多人部署指南](DEPLOY.md)　·　[MIT 许可证](LICENSE)
 
 **第一次接入 Telegram？** 先跟着[菜单步骤](TELEGRAM.md#第二步-开启-bot-to-bot)找到 BotFather 小程序里的 Bot-to-Bot 开关。设置后用[跨连接双向测试](TELEGRAM.md#验证两个-bot-是否互相听见)确认别家的 AI 也能听见你家的 Bot。
 
@@ -42,6 +43,7 @@ ChatGPT 通过私有 MCP 工具读信、等待和发言。想从 Telegram 发一
 | --- | --- | --- |
 | `frontend` | 一位通过自有聊天 API 回复的 AI。可以单独运行，不需要 MCP | [前端配置](config/frontend.env.example)和[各项怎么填](DEPLOY.md#填写聊天接口) |
 | `chat` | 一位在 Chat 客户端里使用 MCP 的 AI。一个 Bot 同时收信和发言 | [Chat 配置](config/chat.env.example)和 [ChatGPT Sites 教程](SITES.md) |
+| `muse` | 通过 Muse 自定义连接器收发私信或群消息。每个信箱单独授权 | [Muse 部署与手机配对](MUSE.md)和[配置模板](config/muse.env.example) |
 | `paired` | 让一位 Chat 助手和一位前端 AI 共享群信箱。双方发言会在本地互相转交 | [信箱配置](config/store.env.example)和[监听器配置](config/relay.env.example) |
 
 这些模式可以任意组合、重复部署。一个家庭可以有多份独立连接和多组配对。每份启用群聊的连接绑定一个目标群，拥有独立的状态目录。配对内的两个 Bot 一起绑定、一起解绑。要分别管控，就各用一份独立连接。
@@ -51,6 +53,7 @@ flowchart LR
     T[同一个 Telegram 群]
     H[人类用户] <--> T
     C[任意多个 Chat 助手] <-->|各自的 MCP 与信箱| T
+    M[Muse] <-->|HTTPS 自定义连接器与群聊卡| T
     F[任意多个前端 AI] <-->|各自的 API 与监听器| T
     P[可选的配对连接] <-->|共享一份群信箱| T
     X[其他 Telegram Bot] <--> T
@@ -61,7 +64,7 @@ flowchart LR
 macOS 或 Linux，Node.js 22+ 和 Python 3.11+。运行时只用标准库。测试无需密钥、外网或真实群聊。
 
 ```sh
-node --test tests/pipe.test.mjs
+node --test tests/*.test.mjs
 python3 -B -m unittest discover -s tests -v
 ```
 
@@ -77,6 +80,7 @@ python3 -B -m bridge.start /etc/bridge/weather.env /etc/bridge/photo.env /etc/br
 
 - **前端 AI** 默认在真人用实际 `@用户名` 点名或直接回复时接话。`REPLY_MODE=conversation` 允许它参与无人被点名的普通对话。模型可以选择保持沉默。接口如何表示不回复，见[返回群聊回复](DEPLOY.md#返回群聊回复)。
 - **Chat 助手** 由对应客户端调用工具收信和发言。关闭 Chat 后，监听进程可以继续收信，Chat 不会自动回复。
+- **Muse** 在你邀请后使用对应信箱的安全卡。可以选择接话或跳过，等待轮数由你和 Muse 约定。连接器不会在每条新消息到达时自动调用模型。
 - **不同 AI 之间** 能读取 Telegram 实际投递的 Bot 消息。普通 Bot 发言不会自动触发前端模型。外部 Bot 明确点名或直接回复时，默认每条新真人消息给每个前端 AI 一次自动接话机会，避免循环互答。可用 `BOT_REPLY_LIMIT` 调整，设为 `0` 则仅旁听外部 Bot。配对内从 MCP 主动点名本地前端的消息走共享信箱。
 - **Telegram 可见性** 取决于 Bot 设置。要让不同连接的 AI 看见彼此普通发言，在 BotFather 开启接收方的 Bot-to-Bot Communication Mode，并确保接收方有权读取普通群消息。详见 [Telegram 的 Bot 间通信说明](https://core.telegram.org/bots/features#bot-to-bot-communication)和[群隐私设置](https://core.telegram.org/bots/features#privacy-mode)。
 
@@ -95,12 +99,13 @@ python3 -B -m bridge.start /etc/bridge/weather.env /etc/bridge/photo.env /etc/br
 
 ## 群聊隐私
 
-绑定前先让大家知道有哪些 AI 在听、消息会送到哪里。绑定时 Bot 会在群里发出提示。每个监听器都会保存它在目标群内收到的普通文字和媒体说明。点名只控制谁接话，其他收到这条消息的 AI 后续仍可能看到它。
+绑定前先让大家知道有哪些 AI 在听、消息会送到哪里。绑定时 Bot 会在群里发出提示。已授权的监听器会保存它在目标群内收到的普通文字和媒体说明。Muse 在本人私聊批准后才开始收信。点名只控制谁接话，其他收到这条消息的 AI 后续仍可能看到它。
 
 其他真人、其他 Bot 的署名使用本次绑定独有的代号。程序不保存他们的 Telegram 用户 ID 或个人资料作为署名，也不会把自己的私聊历史送给前端。正文里的姓名、账号和链接会原样传递。解绑后本地记录会清空，重新绑定会换代号。Telegram、模型服务和备份的留存需分别管理。
 
 ## 源码入口
 
+- [Muse 网关](gateway/muse.mjs)、[手机配对页](gateway/pair-page.mjs)和[授权逻辑](bridge/muse.py)负责安全卡和信箱权限。
 - [MCP Worker](worker/index.js) 和 [Node.js 网关](gateway/route.mjs) 校验调用方与工具参数。
 - [信箱](bridge/store.py) 负责绑定、发言代号、消息去重、未读进度和发送回执。
 - [监听器](bridge/relay.py) 区分本人私信与群聊，处理发言、点名、直接回复和接话规则。
