@@ -4,7 +4,7 @@ import net from "node:net";
 import { parseAction } from "../worker/index.js";
 
 const MAX_REQUEST = 16384;
-const MAX_REPLY = 1024 * 1024;
+const MAX_REPLY = 2 * 1024 * 1024;
 function reply(data, status = 200) {
   return Response.json(data, {
     status,

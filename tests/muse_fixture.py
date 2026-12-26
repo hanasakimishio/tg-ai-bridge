@@ -1,5 +1,6 @@
 """In-memory Telegram updates and an isolated, real Unix socket for HTTP tests."""
 
+import importlib.util
 import os
 import sys
 import tempfile
@@ -45,9 +46,19 @@ def run():
             if command == "messages":
                 feed(dm("one", mid=index))
                 feed(message("two", mid=index))
+            elif command == "media":
+                feed(
+                    dm(
+                        "",
+                        mid=index,
+                        caption="sample",
+                        photo=[dict(width=1280, height=960, file_id="sample-photo")],
+                    )
+                )
+                feed(message("", mid=index, sticker={"file_id": "sample-sticker"}))
             else:
                 feed(dm(command, mid=index))
-            emit({"ok": True})
+            emit({"ok": True, "images": bool(importlib.util.find_spec("PIL"))})
 
 
 if __name__ == "__main__":

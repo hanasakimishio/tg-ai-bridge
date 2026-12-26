@@ -2,6 +2,7 @@
 
 import hashlib
 import hmac
+import json
 import re
 import secrets
 import threading
@@ -9,6 +10,7 @@ import time
 import uuid
 from functools import partial
 
+from .media import preview
 from .relay import Relay
 
 INVALID = {"error": "invalid_arguments"}
@@ -220,6 +222,29 @@ class Muse:
                 )
             return None
 
+    def image(self, scope, digest, body):
+        with self.lock:
+            if not self.matches(scope, digest):
+                return DENIED
+            if self.state(scope)[0] != body["room"]:
+                return {"error": "stale_room"}
+            with self.stores[scope].db() as db:
+                row = db.execute(
+                    "SELECT image FROM events WHERE mid=?", (body["message_id"],)
+                ).fetchone()
+            if not row or not row["image"]:
+                return {"error": "image_not_found"}
+            ref = json.loads(row["image"])
+        # Keep /revoke responsive even while Telegram is serving a large file.
+        try:
+            image = preview(self.bot.download(ref["file_id"]), ref["kind"])
+        except Exception:
+            return {"error": "unavailable"}
+        with self.lock:
+            if not self.matches(scope, digest) or self.state(scope)[0] != body["room"]:
+                return DENIED
+        return {"image": image}
+
     def web(self, body):
         if body.get("op") == "muse_setup":
             with self.lock:
@@ -231,6 +256,8 @@ class Muse:
             body.get("fingerprint"),
             body.get("action"),
         )
+        if action == "tg_image":
+            return self.image(scope, digest, body)
         if action not in ("tg_status", "tg_read", "tg_send", "tg_wait"):
             return INVALID
         waiting = action == "tg_wait"

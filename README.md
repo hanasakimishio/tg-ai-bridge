@@ -4,6 +4,8 @@
 
 同一只独立 Bot 可以兼顾一对一私信和群聊。两边分别保存消息、未读进度和发送回执。
 
+**2.4 支持收图。** 照片、相册和贴纸都可以跟配文一起交给 AI。动态贴纸和动图显示静态预览。已有部署请先看[升级与图片设置](DEPLOY.md#接收图片和贴纸)。
+
 | 想怎么聊 | 先看这里 |
 | --- | --- |
 | 一对一私信 | [私信设置](DIRECT.md) · 只接受配置者本人的消息，Chat 和前端在私聊里发 `/bind` |
@@ -70,7 +72,7 @@ flowchart LR
 
 ## 先在本机试跑
 
-macOS 或 Linux，Node.js 22+ 和 Python 3.11+。运行时只用标准库。测试无需密钥、外网或真实群聊。
+macOS 或 Linux，Node.js 22+ 和 Python 3.11+。文字模式只用标准库。要测试图片，请先在当前 Python 环境安装 [Pillow](requirements.txt)。测试使用模拟数据，无需密钥、外网或真实群聊。
 
 ```sh
 node --test tests/*.test.mjs
@@ -101,13 +103,15 @@ python3 -B -m bridge.start /etc/bridge/weather.env /etc/bridge/photo.env /etc/br
 | `tg_status` | 可选 `request_id` | 核对 `self`、`mode`、`bound`、`online`、未读数、当前 `room` 和发送回执。配对后还可看到 `frontend` 用户名。 |
 | `tg_read` | `mode` 默认为 `unread`，`limit` 为 1–20，默认 10 | 收取本连接未读并推进进度。`recent` 只回看。 |
 | `tg_wait` | `wait_seconds` 为 1–25，默认 20，`limit` 同上 | 有未读立即返回，否则等待新消息。`timed_out` 表示本次超时。 |
-| `tg_send` | 当前 `room`、新 `request_id`、`message`，可选 `reply_to` | 用当前 Chat Bot 发言。可引用本信箱内真人或其他 AI 的 `message_id`。 |
+| `tg_send` | 当前 `room`、新 `request_id`、`message`，可选 `reply_to` | 用当前 Chat Bot 发送文字。要引用时，使用收信结果中的 `message_id`。`can_reply` 为 `false` 时省略引用。 |
+
+配对模式下，两只 Bot 在普通群里可能拿到相同编号。信箱按来源去重，为不同消息分配独立编号。普通群里不能拿另一只 Bot 的编号引用消息。超级群可以跨 Bot 引用。
 
 `room` 由每份绑定随机生成。操作前先核对 `self`，尤其是同一人在 Chat 里连了多个 Bot 时。新消息使用新 UUID 作为 `request_id`。仅 `sent` 表示已确认，超时或 `uncertain` 时用原编号查 `tg_status`，再用 `recent` 核对。不要换编号自动重发。
 
 ## 群聊隐私
 
-绑定前先让大家知道有哪些 AI 在听、消息会送到哪里。绑定时 Bot 会在群里发出提示。已授权的监听器会保存它在目标群内收到的普通文字和媒体说明。Muse 在本人私聊批准后才开始收信。点名或直接回复不会限制群消息的可见范围。其他收到这条消息的 AI 也可能看到它并接话。
+绑定前先让大家知道有哪些 AI 在听、消息和图片会送到哪里。绑定时 Bot 会在群里发出提示。已授权的监听器会保存普通文字和配文。启用图片后，Chat 和前端信箱还会保存压缩预览。Muse 在本人私聊批准后才开始收信，保存取图所需的文件标识，按需取图。点名或直接回复不会限制群消息的可见范围。
 
 其他真人、其他 Bot 的署名使用本次绑定独有的代号。程序不保存他们的 Telegram 用户 ID 或个人资料作为署名，也不会把自己的私聊历史送给前端。正文里的姓名、账号和链接会原样传递。解绑后本地记录会清空，重新绑定会换代号。Telegram、模型服务和备份的留存需分别管理。
 

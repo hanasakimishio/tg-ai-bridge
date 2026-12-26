@@ -51,7 +51,9 @@ test(
     const receive = async () => JSON.parse((await lines.next()).value);
     const input = async (line) => {
       child.stdin.write(line + "\n");
-      assert.equal((await receive()).ok, true);
+      const result = await receive();
+      assert.equal(result.ok, true);
+      return result;
     };
     const secret = key();
     const admin = "Basic " + Buffer.from("owner:" + secret).toString("base64");
@@ -83,17 +85,19 @@ test(
             method: body ? "POST" : "GET",
           },
           (res) => {
-            let text = "";
-            res.setEncoding("utf8");
-            res.on("data", (s) => (text += s));
-            res.on("end", () =>
+            const chunks = [];
+            res.on("data", (s) => chunks.push(s));
+            res.on("end", () => {
+              const bytes = Buffer.concat(chunks);
+              const text = bytes.toString("utf8");
               resolve({
                 code: res.statusCode,
+                bytes,
                 text,
                 headers: res.headers,
                 json: () => JSON.parse(text),
-              }),
-            );
+              });
+            });
           },
         );
         req.on("error", reject);
@@ -202,7 +206,54 @@ test(
       });
       assert.equal(sent.json().status, "sent");
     }
+    const media = await input("media");
+    const read = (token, scope) =>
+      action(token, scope, { action: "tg_read", mode: "recent", limit: 1 });
+    const photo = (await read(dm, "dm")).json().messages[0];
+    const sticker = (await read(group, "group")).json().messages[0];
+    assert.equal(photo.message_id, sticker.message_id);
+    if (media.images) {
+      assert.equal(photo.text, "sample");
+      for (const [token, msg, mime] of [
+        [dm, photo, "image/jpeg"],
+        [group, sticker, "image/png"],
+      ]) {
+        const req = msg.image.request;
+        assert.equal(req.action, "tg_image");
+        assert.ok(!JSON.stringify(msg).includes("file_id"));
+        const raw = await action(token, req.scope, req);
+        assert.equal(raw.code, 200);
+        assert.equal(raw.headers["content-type"], mime);
+        assert.match(raw.headers["cache-control"], /no-store/);
+        const json = (
+          await action(token, req.scope, { ...req, format: "json" })
+        ).json().content[0];
+        assert.equal(json.type, "image");
+        assert.equal(json.mimeType, mime);
+        assert.ok(Buffer.from(json.data, "base64").equals(raw.bytes));
+        assert.equal((await action(token, req.scope)).json().unread, 1);
+      }
+      const req = photo.image.request;
+      assert.equal((await action(group, "dm", req)).code, 401);
+      assert.equal(
+        (await action(group, "group", { ...req, scope: "group" })).code,
+        409,
+      );
+      assert.equal(
+        (await action(dm, "dm", { ...req, file_id: "x" })).code,
+        400,
+      );
+      assert.equal(
+        (await action(dm, "dm", { ...req, message_id: 999 })).code,
+        404,
+      );
+    } else {
+      assert.match(photo.text, /预览不可用/);
+      assert.match(sticker.text, /贴纸/);
+    }
     await input("/revoke dm");
+    if (media.images)
+      assert.equal((await action(dm, "dm", photo.image.request)).code, 401);
     assert.equal((await action(dm, "dm")).code, 401);
     assert.equal((await action(group, "group")).code, 200);
     await input("/stop");

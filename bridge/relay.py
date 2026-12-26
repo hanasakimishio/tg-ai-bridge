@@ -9,6 +9,7 @@ import time
 
 from .common import Bot, mentions, owner_and_exclusion, required, socket_path
 from .frontend import Frontend, clean
+from .media import incoming
 
 
 def rpc(**args):
@@ -18,7 +19,8 @@ def rpc(**args):
         sock.sendall(json.dumps(args, ensure_ascii=False).encode())
         sock.shutdown(socket.SHUT_WR)
         with sock.makefile("rb") as stream:
-            data = json.loads(stream.readline(1024 * 1024))
+            # Up to 18 recent messages with bounded previews.
+            data = json.loads(stream.readline(4 * 1024 * 1024))
         if "error" in data or data.get("status") == "denied":
             raise RuntimeError("Mailbox unavailable")
         return data
@@ -96,8 +98,6 @@ class Relay:
         ):
             return
         text = (msg.get("text") or msg.get("caption") or "").strip()
-        if not text:
-            return
         if text.startswith("/"):
             if not msg.get("text"):
                 return
@@ -124,8 +124,13 @@ class Relay:
             if note:
                 self.bot("sendMessage", {"chat_id": self.owner, "text": note})
             return
-        room = self.call(op="scope", chat=self.owner).get("room")
-        if room:
+        scope = self.call(op="scope", chat=self.owner)
+        if room := scope.get("room"):
+            text, image = incoming(
+                self.bot, msg, text, on_demand=scope.get("mode") == "muse"
+            )
+            if not text:
+                return
             self.call(
                 op="input",
                 chat=self.owner,
@@ -134,6 +139,7 @@ class Relay:
                 bot=False,
                 mid=msg["message_id"],
                 text=text,
+                image=image,
                 direct=True,
                 ask=self.turn is not None,
             )
@@ -160,8 +166,6 @@ class Relay:
         ):
             return
         text = (msg.get("text") or msg.get("caption") or "").strip()
-        if not text:
-            return
         command = text.casefold()
         suffix = "@" + self.bot.username.casefold()
         if command in ("/bind" + suffix, "/unbind" + suffix):
@@ -199,6 +203,11 @@ class Relay:
         scope = self.call(op="scope", chat=chat)
         if not scope.get("room"):
             return
+        text, image = incoming(
+            self.bot, msg, text, on_demand=scope.get("mode") == "muse"
+        )
+        if not text:
+            return
         names = mentions(text)
         reply = msg.get("reply_to_message") or {}
         addressed = (
@@ -216,6 +225,7 @@ class Relay:
             bot=sender["is_bot"],
             mid=msg["message_id"],
             text=text,
+            image=image,
             direct=addressed,  # Kept for older paired stores during an upgrade.
             ask=self.turn is not None and invite,
         )
@@ -235,7 +245,9 @@ class Relay:
             "text": text,
             "link_preview_options": {"is_disabled": True},
         }
-        if self.scope == "dm" or self.policy == "mention":
+        if job["reply_to"] is not None and (
+            self.scope == "dm" or self.policy == "mention"
+        ):
             data["reply_parameters"] = {"message_id": job["reply_to"]}
         saved = self.bot("sendMessage", data)
         # Mirror our own successful send; never depend on bot-to-bot updates.

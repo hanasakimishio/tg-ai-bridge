@@ -1,5 +1,6 @@
 """The local cross-language test drives this child process over stdio."""
 
+import importlib.util
 import json
 import os
 import secrets
@@ -26,9 +27,19 @@ class FakeFrontend(BaseHTTPRequestHandler):
         assert self.path == "/reply"
         assert self.headers["Authorization"] == "Bearer " + os.environ["FRONTEND_TOKEN"]
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        assert set(body) == {"message"}
         history = json.loads(body["message"].split("\n")[-1])
-        assert all(set(item) == {"speaker", "body"} for item in history)
+        if "attachments" in body:
+            assert [m["attachment"] for m in history[-2:]] == [
+                att["name"] for att in body["attachments"]
+            ]
+            assert [a["media_type"] for a in body["attachments"]] == [
+                "image/jpeg",
+                "image/png",
+            ]
+            assert all(a["data"] not in body["message"] for a in body["attachments"])
+        else:
+            assert set(body) == {"message"}
+            assert all(set(item) == {"speaker", "body"} for item in history)
         self.send_response(200)
         if history[-1]["speaker"] == "owner":
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -135,7 +146,17 @@ def run():
                 relay.input(message("other AI", mid=3, who=89, bot=True))
                 relay.input(message("@demo_front_bot hello", mid=4, who=90))
                 relay.input(message("@demo_chat_bot hello", mid=5, who=91))
-            if action in ("owner", "reply", "mixed"):
+            if action == "media":
+                relay.input(
+                    message(
+                        "",
+                        mid=6,
+                        caption="view",
+                        photo=[dict(width=1280, height=960, file_id="sample-photo")],
+                    )
+                )
+                relay.input(message("", mid=7, sticker={"file_id": "sample-sticker"}))
+            if action in ("owner", "reply", "mixed", "media"):
                 relay.respond(relay.call(op="pull"))
             elif action == "off":
                 relay.input(message(OFF))
@@ -143,7 +164,12 @@ def run():
                 return
             else:
                 raise AssertionError("Unknown command")
-            emit({"sent": [m.text for m in tg.sent]})
+            emit(
+                {
+                    "sent": [m.text for m in tg.sent],
+                    "images": bool(importlib.util.find_spec("PIL")),
+                }
+            )
 
 
 if __name__ == "__main__":

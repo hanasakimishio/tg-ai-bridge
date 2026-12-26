@@ -1,6 +1,7 @@
 """Owner consent and isolation tests. All identities, messages and credentials are synthetic."""
 
 import hashlib
+import importlib.util
 import secrets
 import sqlite3
 import tempfile
@@ -79,6 +80,36 @@ class MuseTests(unittest.TestCase):
         self.assertEqual(result["expires_in_seconds"], 600)
         self.push(dm(result["command"]))
         self.assertTrue(all(self.request("check").values()))
+
+    @unittest.skipUnless(
+        importlib.util.find_spec("PIL"), "install requirements.txt for images"
+    )
+    def test_media_is_fetched_only_by_an_authorized_reader(self):
+        from tests.fakes import download
+
+        calls = []
+
+        def revoke_in_flight(file_id):
+            calls.append(file_id)
+            self.push(dm("/revoke dm", mid=90))
+            return download(file_id)
+
+        self.bot.download = revoke_in_flight
+        self.push(dm("", mid=50, sticker={"file_id": "before"}))
+        self.approve()
+        self.push(dm("", mid=52, sticker={"file_id": "sample-sticker"}))
+        self.assertEqual(self.web()["unread"], 1)
+        msg = self.web("dm", "tg_read", mode="recent")["messages"][0]
+        self.assertNotIn("sample-sticker", repr(msg))
+        req = msg["image"]["request"]
+        self.assertEqual(
+            self.web(**req, fingerprint=self.hashes["group"])["error"], "unauthorized"
+        )
+        self.assertFalse(calls)
+        self.assertEqual(self.web(**req)["error"], "unauthorized")
+        self.assertEqual(calls, ["sample-sticker"])
+        self.assertEqual(self.web(**req)["error"], "unauthorized")
+        self.assertEqual(len(calls), 1)
 
     def test_approval_no_prior_messages_and_no_raw_secrets(self):
         self.assertEqual(self.request()["error"], "bind_group_first")

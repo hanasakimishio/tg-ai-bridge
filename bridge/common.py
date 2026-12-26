@@ -74,6 +74,7 @@ class Bot:
         if not re.fullmatch(r"[1-9]\d*:[A-Za-z0-9_-]+", token):
             raise ValueError("Invalid bot configuration")
         self._base = "https://api.telegram.org/bot" + token + "/"
+        self._files = "https://api.telegram.org/file/bot" + token + "/"
         me = self("getMe", {}, timeout=10)
         self.id, self.username = me["id"], me["username"]
         if not me["is_bot"] or not re.fullmatch(r"[A-Za-z0-9_]+", self.username):
@@ -85,6 +86,21 @@ class Bot:
         if not payload.get("ok"):
             raise RuntimeError("Telegram request failed")
         return payload["result"]
+
+    def download(self, file_id):
+        info = self("getFile", {"file_id": file_id})
+        path = info["file_path"]
+        limit = 20 * 1024 * 1024
+        if not re.fullmatch(r"[A-Za-z0-9_./-]+", path) or ".." in path.split("/"):
+            raise ValueError("Invalid Telegram file path")
+        if info.get("file_size", 0) > limit:
+            raise ValueError("Image too large")
+        opener = urllib.request.build_opener(NoRedirect())
+        with opener.open(self._files + path, timeout=15) as response:
+            raw = response.read(limit + 1)
+        if len(raw) > limit:
+            raise ValueError("Image too large")
+        return raw
 
 
 def mentions(text):

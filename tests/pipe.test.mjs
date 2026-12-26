@@ -196,17 +196,17 @@ test(
     const send = {
       room,
       request_id: randomUUID(),
-      reply_to: 2,
       message: "nice view",
     };
+    assert.equal(unread.messages[0].can_reply, false);
+    assert.equal(
+      (await call("tg_send", { ...send, reply_to: 2 })).content[0].text,
+      "invalid_reply",
+    );
     assert.equal((await runRemote("tg_send", send)).status, "sent");
     assert.ok((await run("tg_send", send)).repeated);
     const { sent } = await request("reply");
-    assert.deepEqual(sent.slice(1), [
-      "hello owner",
-      "nice view",
-      "hello chat",
-    ]);
+    assert.deepEqual(sent.slice(1), ["hello owner", "nice view", "hello chat"]);
     const recent = await runRemote("tg_read", { mode: "recent" });
     assert.match(recent.participation, /无需 @/);
     assert.match(unread.participation, /跳过/);
@@ -234,6 +234,38 @@ test(
     assert.match(mixed[2].speaker, /^human-/);
     assert.notEqual(mixed[1].speaker, mixed[2].speaker);
     assert.equal(mixed[3].speaker, "frontend");
+    const media = await request("media");
+    const page = await call("tg_wait", { wait_seconds: 1 });
+    const [text, ...images] = page.content;
+    const messages = JSON.parse(text.text).messages;
+    assert.match(messages[0].text, /view/);
+    assert.match(messages[1].text, /贴纸/);
+    if (media.images) {
+      assert.deepEqual(
+        images.map((i) => i.type),
+        ["image", "image"],
+      );
+      assert.deepEqual(
+        images.map((i) => i.mimeType),
+        ["image/jpeg", "image/png"],
+      );
+      assert.deepEqual(
+        messages.slice(0, 2).map((m) => m.image_index),
+        [1, 2],
+      );
+      assert.ok(images[0].data.length > 32768);
+      assert.ok(!text.text.includes(images[0].data));
+      const read = await invoke(
+        "tools/call",
+        { name: "tg_read", arguments: { mode: "recent" } },
+        headers,
+        remote,
+      );
+      assert.deepEqual((await read.json()).result.content.slice(1), images);
+    } else {
+      assert.equal(images.length, 0);
+      assert.match(messages[0].text, /预览不可用/);
+    }
     await request("off");
     assert.equal((await run("tg_status")).bound, false);
     assert.equal((await call("tg_send", send)).content[0].text, "stale_room");

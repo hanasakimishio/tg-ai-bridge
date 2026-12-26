@@ -60,6 +60,7 @@ class Mailbox:
         self.guard = threading.RLock()
         with self.db() as db:
             db.executescript("""
+              BEGIN IMMEDIATE;
               CREATE TABLE IF NOT EXISTS binding(slot INTEGER PRIMARY KEY CHECK(slot=1),
                 chat INTEGER, room TEXT, peer INTEGER, owner INTEGER, bot INTEGER,
                 mode TEXT, salt BLOB, bot_budget INTEGER DEFAULT 0);
@@ -68,6 +69,18 @@ class Mailbox:
               CREATE TABLE IF NOT EXISTS receipts(id TEXT PRIMARY KEY, digest TEXT, status TEXT, mid INTEGER);
               UPDATE receipts SET status='uncertain' WHERE status='sending';
             """)
+            if db.execute("PRAGMA user_version").fetchone()[0] == 0:
+                # Preserve identifiers already returned to clients, including receipts.
+                db.execute("ALTER TABLE events ADD COLUMN source TEXT")
+                db.execute("ALTER TABLE events ADD COLUMN tg_mid INTEGER")
+                db.execute("ALTER TABLE events ADD COLUMN image TEXT")
+                db.execute(
+                    "UPDATE events SET tg_mid=mid, source=CASE WHEN ? AND speaker='chat' "
+                    "THEN 'chat' ELSE 'listener' END",
+                    (cfg.mode == "paired",),
+                )
+                db.execute("CREATE UNIQUE INDEX events_origin ON events(source,tg_mid)")
+                db.execute("PRAGMA user_version=1")
             row = db.execute("SELECT * FROM binding").fetchone()
             if row and (
                 row["owner"] != cfg.owner
@@ -100,6 +113,36 @@ class Mailbox:
             self.last_peer + 20, self.peer_busy_until
         )
 
+    def _record(self, db, tg_mid, speaker, text, *, ask=False, read=False, image=None):
+        # Two bots can see different messages under the same number in a basic
+        # group. Keep an available native number, otherwise allocate a local ID.
+        source = (
+            "chat" if speaker == "chat" and self.cfg.mode == "paired" else "listener"
+        )
+        mid = tg_mid
+        if db.execute("SELECT 1 FROM events WHERE mid=?", (mid,)).fetchone():
+            mid = db.execute("SELECT max(mid)+1 FROM events").fetchone()[0]
+        inserted = db.execute(
+            "INSERT INTO events(mid,source,tg_mid,speaker,body,received,ask,image) "
+            "VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(source,tg_mid) DO NOTHING",
+            (
+                mid,
+                source,
+                tg_mid,
+                speaker,
+                text[:4096],
+                read,
+                ask,
+                json.dumps(image) if image else None,
+            ),
+        ).rowcount
+        return mid if inserted else None
+
+    def _can_quote(self, chat, source, sender):
+        return (
+            self.cfg.mode != "paired" or chat < -1_000_000_000_000 or source == sender
+        )
+
     def _receive(self, db, binding, body):
         sender, bot = body["sender"], body["bot"]
         if (
@@ -122,10 +165,9 @@ class Mailbox:
         ask = self.cfg.mode not in ("chat", "muse") and bool(body["ask"])
         if bot:
             ask = ask and self.cfg.bot_reply_limit > 0 and binding["bot_budget"] > 0
-        inserted = db.execute(
-            "INSERT OR IGNORE INTO events(mid,speaker,body,ask) VALUES(?,?,?,?)",
-            (body["mid"], speaker, body["text"][:4096], int(ask)),
-        ).rowcount
+        inserted = self._record(
+            db, body["mid"], speaker, body["text"], ask=ask, image=body.get("image")
+        )
         if inserted and not bot:
             db.execute("UPDATE binding SET bot_budget=?", (self.cfg.bot_reply_limit,))
         return {"status": "saved" if inserted else "duplicate"}
@@ -172,7 +214,7 @@ class Mailbox:
                 # Owner DMs go to the frontend in order, even when several arrive at once.
                 order = "ASC" if self.cfg.scope == "dm" else "DESC"
                 trigger = db.execute(
-                    "SELECT seq,mid,speaker FROM events WHERE ask=1 ORDER BY seq "
+                    "SELECT seq,tg_mid,source,speaker FROM events WHERE ask=1 ORDER BY seq "
                     + order
                     + " LIMIT 1"
                 ).fetchone()
@@ -190,15 +232,24 @@ class Mailbox:
                     db.execute("UPDATE binding SET bot_budget=?", (budget - 1,))
                 self.peer_busy_until = time.monotonic() + 180
                 rows = db.execute(
-                    "SELECT speaker,body FROM events WHERE seq<=? ORDER BY seq DESC LIMIT 18",
+                    "SELECT speaker,body,image FROM events WHERE seq<=? ORDER BY seq DESC LIMIT 18",
                     (trigger["seq"],),
                 ).fetchall()
                 db.execute("UPDATE events SET ask=0 WHERE seq<=?", (trigger["seq"],))
                 return {
                     "room": b["room"],
                     "chat": b["chat"],
-                    "reply_to": trigger["mid"],
-                    "history": [dict(r) for r in reversed(rows)],
+                    "reply_to": trigger["tg_mid"]
+                    if self._can_quote(b["chat"], trigger["source"], "listener")
+                    else None,
+                    "history": [
+                        {
+                            "speaker": r["speaker"],
+                            "body": r["body"],
+                            **({"image": json.loads(r["image"])} if r["image"] else {}),
+                        }
+                        for r in reversed(rows)
+                    ],
                 }
             if not b or body.get("chat") != b["chat"]:
                 return {"status": "unbound"}
@@ -210,7 +261,7 @@ class Mailbox:
                 self.peer_busy_until = 0
                 return {"status": "closed"}
             if op == "scope":
-                return {"status": "bound", "room": b["room"]}
+                return {"status": "bound", "room": b["room"], "mode": self.cfg.mode}
             if body.get("room") != b["room"]:
                 return {"status": "stale"}
             if op == "confirm":
@@ -218,10 +269,7 @@ class Mailbox:
             if op == "input":
                 return self._receive(db, b, body)
             if op == "frontend" and self.cfg.mode not in ("chat", "muse"):
-                db.execute(
-                    "INSERT OR IGNORE INTO events(mid,speaker,body) VALUES(?,?,?)",
-                    (body["mid"], "frontend", body["text"][:4096]),
-                )
+                self._record(db, body["mid"], "frontend", body["text"])
                 return {"status": "saved"}
             return {"status": "denied"}
 
@@ -252,11 +300,14 @@ class Mailbox:
                     "link_preview_options": {"is_disabled": True},
                 }
                 if reply is not None:
-                    if not db.execute(
-                        "SELECT 1 FROM events WHERE mid=?", (reply,)
-                    ).fetchone():
+                    quoted = db.execute(
+                        "SELECT source,tg_mid FROM events WHERE mid=?", (reply,)
+                    ).fetchone()
+                    if not quoted or not self._can_quote(
+                        b["chat"], quoted["source"], "chat"
+                    ):
                         return {"error": "invalid_reply"}
-                    data["reply_parameters"] = {"message_id": reply}
+                    data["reply_parameters"] = {"message_id": quoted["tg_mid"]}
                 if not self.online():
                     return {"error": "listener_offline"}
                 db.execute(
@@ -274,14 +325,13 @@ class Mailbox:
                 ask = False
                 if self.cfg.mode == "paired":
                     ask = self._invite_paired(db, text, reply)
-                db.execute(
-                    "INSERT INTO events(mid,speaker,body,received,ask) VALUES(?,?,?,1,?)",
-                    (
-                        mid,
-                        "muse" if self.cfg.mode == "muse" else "chat",
-                        text,
-                        int(ask),
-                    ),
+                mid = self._record(
+                    db,
+                    mid,
+                    "muse" if self.cfg.mode == "muse" else "chat",
+                    text,
+                    read=True,
+                    ask=ask,
                 )
                 db.execute(
                     "UPDATE receipts SET status='sent',mid=? WHERE id=?", (mid, key)
@@ -302,6 +352,35 @@ class Mailbox:
             ).fetchone()
             is not None
         )
+
+    def _page(self, rows, limit, binding):
+        # Leave space for text and JSON overhead under the 2 MiB gateway cap.
+        remaining = 1024 * 1024
+        page = []
+        for row in rows[:limit]:
+            msg = {k: row[k] for k in ("message_id", "speaker", "text")}
+            if self.cfg.mode == "paired":
+                msg["can_reply"] = self._can_quote(
+                    binding["chat"], row["source"], "chat"
+                )
+            if row["image"]:
+                if self.cfg.mode == "muse":
+                    msg["image"] = {
+                        "kind": json.loads(row["image"])["kind"],
+                        "request": {
+                            "action": "tg_image",
+                            "scope": self.cfg.scope,
+                            "room": binding["room"],
+                            "message_id": msg["message_id"],
+                        },
+                    }
+                else:
+                    remaining -= len(row["image"])
+                    if remaining < 0:
+                        break
+                    msg["image"] = json.loads(row["image"])
+            page.append(msg)
+        return page
 
     def web(self, body):
         action = body["action"]
@@ -348,7 +427,7 @@ class Mailbox:
                 recent = action == "tg_read" and body.get("mode") == "recent"
                 limit = max(1, min(body["limit"], 20))
                 rows = db.execute(
-                    "SELECT seq,mid AS message_id,speaker,body AS text FROM events "
+                    "SELECT mid AS message_id,speaker,body AS text,source,image FROM events "
                     + (
                         "ORDER BY seq DESC"
                         if recent
@@ -358,21 +437,18 @@ class Mailbox:
                     (limit + 1,),
                 ).fetchall()
                 if rows or time.monotonic() >= deadline:
-                    page = rows[:limit]
+                    page = self._page(rows, limit, b)
                     if recent:
                         page.reverse()
                     else:
                         db.executemany(
-                            "UPDATE events SET received=1 WHERE seq=?",
-                            [(r["seq"],) for r in page],
+                            "UPDATE events SET received=1 WHERE mid=?",
+                            [(r["message_id"],) for r in page],
                         )
                     result = {
                         "room": room,
-                        "messages": [
-                            {k: r[k] for k in ("message_id", "speaker", "text")}
-                            for r in page
-                        ],
-                        "has_more": len(rows) > limit,
+                        "messages": page,
+                        "has_more": len(rows) > len(page),
                         "timed_out": not rows and action == "tg_wait",
                     }
                     if self.cfg.scope == "group":
@@ -410,8 +486,9 @@ def server(store, path, web_uid, relay_uid=None):
                 return
             # Only the kernel identifies the caller. Ignore any claimed role.
             try:
-                raw = self.rfile.read(32769)
-                if len(raw) > 32768:
+                limit = 256 * 1024 if uid == relay_uid else 32768
+                raw = self.rfile.read(limit + 1)
+                if len(raw) > limit:
                     raise ValueError()
                 body = json.loads(raw)
                 result = store.web(body) if uid == web_uid else store.peer(body)

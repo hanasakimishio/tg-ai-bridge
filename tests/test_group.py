@@ -161,7 +161,6 @@ class TestMailbox(unittest.TestCase):
                 room=room,
                 request_id=str(uuid.uuid4()),
                 message="yes",
-                reply_to=4,
             )["status"],
             "sent",
         )
@@ -209,10 +208,12 @@ class TestMailbox(unittest.TestCase):
             "room": room,
             "message": "@demo_front_bot 接着说",
             "request_id": str(uuid.uuid4()),
-            "reply_to": 2,
         }
+        self.assertEqual(
+            self.web("tg_send", **args, reply_to=2)["error"], "invalid_reply"
+        )
         self.assertEqual(self.web("tg_send", **args)["status"], "sent")
-        self.assertEqual(self.tg.sent[-1].reply_parameters, {"message_id": 2})
+        self.assertFalse(hasattr(self.tg.sent[-1], "reply_parameters"))
         self.assertTrue(self.web("tg_send", **args)["repeated"])
         receipt = self.web("tg_status", request_id=args["request_id"])["receipt"]
         self.assertEqual(receipt["status"], "sent")
@@ -233,6 +234,49 @@ class TestMailbox(unittest.TestCase):
         )
         timer.join()
         self.assertFalse(self.web("tg_read")["messages"])
+
+    def test_paired_supergroup_uses_the_shared_reply_number(self):
+        group = -1_000_000_000_033
+        self.tg.chats = (group,)
+        dest = {"type": "supergroup", "id": group}
+        self.relay.input(message(BIND, chat=dest))
+        self.relay.input(message("hi", mid=4, chat=dest))
+        page = self.web("tg_read")
+        self.assertTrue(page["messages"][0]["can_reply"])
+        sent = self.web(
+            "tg_send",
+            room=page["room"],
+            request_id=str(uuid.uuid4()),
+            message="yes",
+            reply_to=4,
+        )
+        self.assertEqual(sent["status"], "sent")
+        self.assertEqual(self.tg.sent[-1].reply_parameters, {"message_id": 4})
+
+    def test_paired_collision_survives_duplicate_and_restart(self):
+        room = self.bind()
+        # The binding reply was 101. The chat bot's next send will be 102.
+        self.relay.input(message("listener", mid=102))
+        args = dict(room=room, request_id=str(uuid.uuid4()), message="chat")
+        sent = self.web("tg_send", **args)
+        self.assertNotEqual(sent["message_id"], 102)
+        self.store = Mailbox(self.cfg, self.tg.bot(CHAT))
+        self.relay.input(message("listener", mid=102))
+        self.relay.input(message("next", mid=sent["message_id"]))
+        self.assertEqual(self.pull()["reply_to"], sent["message_id"])
+        rows = self.web("tg_read", mode="recent")["messages"]
+        self.assertEqual([m["text"] for m in rows], ["listener", "chat", "next"])
+        self.assertEqual([m["can_reply"] for m in rows], [False, True, False])
+        self.assertEqual(len({m["message_id"] for m in rows}), 3)
+        self.assertEqual(self.web("tg_send", **args)["message_id"], sent["message_id"])
+        self.web(
+            "tg_send",
+            room=room,
+            request_id=str(uuid.uuid4()),
+            message="follow-up",
+            reply_to=sent["message_id"],
+        )
+        self.assertEqual(self.tg.sent[-1].reply_parameters, {"message_id": 102})
 
     def test_quiet_and_rebinding_during_turn(self):
         self.bind()
